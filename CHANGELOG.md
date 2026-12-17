@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.4.3](https://github.com/tokuhirom/rsmarisa/compare/v0.4.2...v0.4.3) - 2026-12-17
+
+- chore: update toolchain (edition 2024), dependencies and CI actions by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/27
+- ci: pin GitHub Actions to commit SHAs by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/29
+- ci: remove pin-check workflow by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/30
+- perf(vector): broadword select fallback; buffer Reader and borrow in from_bytes by @WhiredPlanck in https://github.com/tokuhirom/rsmarisa/pull/26
+- ci: run tagpr with GITHUB_TOKEN instead of a GitHub App by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/31
+
 ## [v0.4.2](https://github.com/tokuhirom/rsmarisa/compare/v0.4.1...v0.4.2) - 2026-06-01
 - fix: fix bit-vector word size at 64 bits on all targets by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/23
 - feat: add WASM support via optional mmap feature by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/25
