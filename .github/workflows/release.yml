@@ -4,6 +4,9 @@ on:
   push:
     tags:
       - 'v*'
+  # Dispatched by tagpr.yml with --ref <tag> (tags pushed with GITHUB_TOKEN
+  # do not trigger push workflows). GITHUB_REF is refs/tags/vX.Y.Z either way.
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always

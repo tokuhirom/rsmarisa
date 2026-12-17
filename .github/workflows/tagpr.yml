@@ -8,21 +8,38 @@ on:
 permissions:
   contents: write
   pull-requests: write
+  issues: read
+  # Needed to dispatch ci.yml / release.yml (see below).
+  actions: write
 
 jobs:
   tagpr:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        with:
-          app-id: ${{ vars.TAGPR_APP_ID }}
-          private-key: ${{ secrets.TAGPR_APP_PRIVATE_KEY }}
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
 
-      - uses: Songmu/tagpr@047aec4b6c0ce166f52958b5a97f5a3d927fd65b # v1.22.0
+      - id: tagpr
+        uses: Songmu/tagpr@047aec4b6c0ce166f52958b5a97f5a3d927fd65b # v1.22.0
         env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # Pushes, tags and pull requests made with GITHUB_TOKEN do not trigger
+      # other workflows (only workflow_dispatch / repository_dispatch do).
+      # So we explicitly dispatch CI on the release PR branch, so its required
+      # status checks get reported, and dispatch the release workflow on the
+      # newly created tag.
+      - name: Run CI on the release pull request
+        if: steps.tagpr.outputs.tag == '' && steps.tagpr.outputs.pull_request != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_REF: ${{ fromJSON(steps.tagpr.outputs.pull_request).head.ref }}
+        run: gh workflow run ci.yml --ref "$HEAD_REF"
+
+      - name: Run the release workflow for the new tag
+        if: steps.tagpr.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.tagpr.outputs.tag }}
+        run: gh workflow run release.yml --ref "$TAG"
