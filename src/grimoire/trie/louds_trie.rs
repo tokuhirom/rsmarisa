@@ -307,7 +307,7 @@ impl LoudsTrie {
         trie_id: usize,
     ) {
         use crate::grimoire::algorithm::sort;
-        use crate::grimoire::trie::range::{make_range, make_weighted_range, Range, WeightedRange};
+        use crate::grimoire::trie::range::{Range, WeightedRange, make_range, make_weighted_range};
         use std::collections::VecDeque;
 
         // Set IDs for sorting
@@ -571,7 +571,7 @@ impl LoudsTrie {
         trie_id: usize,
     ) {
         use crate::grimoire::algorithm::sort;
-        use crate::grimoire::trie::range::{make_range, make_weighted_range, Range, WeightedRange};
+        use crate::grimoire::trie::range::{Range, WeightedRange, make_range, make_weighted_range};
         use std::collections::VecDeque;
 
         // Set IDs for sorting
