@@ -271,8 +271,7 @@ impl FlatVector {
             64 / WORD_SIZE
         } else {
             let bits_needed = value_size as u64 * values.size() as u64;
-            let mut num_units =
-                ((bits_needed + (WORD_SIZE as u64 - 1)) / WORD_SIZE as u64) as usize;
+            let mut num_units = bits_needed.div_ceil(WORD_SIZE as u64) as usize;
             // Round up to 64-bit alignment
             let alignment = 64 / WORD_SIZE;
             num_units += num_units % alignment;

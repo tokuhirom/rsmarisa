@@ -9,7 +9,7 @@
 //! - Efficient select queries (find position of nth 0 or 1)
 //! - Space-efficient storage using bit packing
 
-use super::pop_count::{popcount, popcount_unit, Unit};
+use super::pop_count::{Unit, popcount, popcount_unit};
 use super::rank_index::RankIndex;
 use super::select_bit::select_bit_u64;
 use super::vector::Vector;
@@ -518,7 +518,7 @@ impl BitVector {
 
         // Binary/linear search to find the rank block
         let mut begin = self.select0s[select_id] as usize / 512;
-        let mut end = (self.select0s[select_id + 1] as usize + 511) / 512;
+        let mut end = (self.select0s[select_id + 1] as usize).div_ceil(512);
 
         if begin + 10 >= end {
             // Linear search for small ranges
@@ -605,7 +605,7 @@ impl BitVector {
 
         // Binary/linear search to find the rank block
         let mut begin = self.select1s[select_id] as usize / 512;
-        let mut end = (self.select1s[select_id + 1] as usize + 511) / 512;
+        let mut end = (self.select1s[select_id + 1] as usize).div_ceil(512);
 
         if begin + 10 >= end {
             // Linear search for small ranges

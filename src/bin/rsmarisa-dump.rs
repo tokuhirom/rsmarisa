@@ -69,7 +69,7 @@ fn dump_file(path: Option<&PathBuf>, args: &Args) -> io::Result<()> {
         // For stdin, we need to use Reader
         // For now, require a file argument
         eprintln!("error: reading from stdin not yet supported, please specify a file");
-        return Err(io::Error::new(io::ErrorKind::Other, "stdin not supported"));
+        return Err(io::Error::other("stdin not supported"));
     }
 
     dump_trie(&trie, &args.delimiter)
