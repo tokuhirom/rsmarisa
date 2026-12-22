@@ -12,9 +12,43 @@ use crate::grimoire::io::{Mapper, Reader, Writer};
 /// This vector is similar to std::Vec but with additional features
 /// for memory mapping and serialization. It uses Copy/Clone trait
 /// bounds to ensure safe serialization.
+///
+/// The elements either live in an owned `Vec<T>` or, after `Vector::map()`,
+/// are borrowed directly from the memory held by a [`Mapper`]. Mapped vectors
+/// are always fixed.
 pub struct Vector<T: Copy> {
-    data: Vec<T>,
+    data: Storage<T>,
     fixed: bool,
+}
+
+/// Backing storage of a [`Vector`].
+enum Storage<T: Copy> {
+    /// Elements owned by the vector.
+    Owned(Vec<T>),
+    /// Elements that live in mapped memory.
+    ///
+    /// Corresponds to `const_objs_` in the C++ implementation. The pointer is
+    /// non-null, aligned for `T`, and valid for `len` elements for as long as
+    /// the memory behind the `Mapper` it was created from is alive.
+    Mapped { ptr: *const T, len: usize },
+}
+
+// SAFETY: `Storage::Mapped` is a read-only view, equivalent to `&[T]`, so it can
+// be sent or shared across threads whenever `&[T]` can. `Owned` is a `Vec<T>`.
+unsafe impl<T: Copy + Send + Sync> Send for Storage<T> {}
+unsafe impl<T: Copy + Sync> Sync for Storage<T> {}
+
+impl<T: Copy> Storage<T> {
+    /// Returns the owned vector for modification.
+    ///
+    /// Mapped vectors are always fixed, so callers have already rejected them.
+    #[inline]
+    fn owned_mut(&mut self) -> &mut Vec<T> {
+        match self {
+            Storage::Owned(data) => data,
+            Storage::Mapped { .. } => panic!("Cannot modify mapped vector"),
+        }
+    }
 }
 
 impl<T: Copy> Vector<T> {
@@ -22,7 +56,7 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn new() -> Self {
         Vector {
-            data: Vec::new(),
+            data: Storage::Owned(Vec::new()),
             fixed: false,
         }
     }
@@ -35,7 +69,7 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn push_back(&mut self, value: T) {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.push(value);
+        self.data.owned_mut().push(value);
     }
 
     /// Removes the last element from the vector.
@@ -46,8 +80,8 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn pop_back(&mut self) {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        assert!(!self.data.is_empty(), "Cannot pop from empty vector");
-        self.data.pop();
+        assert!(!self.empty(), "Cannot pop from empty vector");
+        self.data.owned_mut().pop();
     }
 
     /// Resizes the vector to the given size, filling with default values.
@@ -58,7 +92,7 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn resize(&mut self, size: usize, value: T) {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.resize(size, value);
+        self.data.owned_mut().resize(size, value);
     }
 
     /// Reserves capacity for at least `additional` more elements.
@@ -69,14 +103,14 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn reserve(&mut self, capacity: usize) {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.reserve(capacity);
+        self.data.owned_mut().reserve(capacity);
     }
 
     /// Shrinks the capacity to match the size.
     #[inline]
     pub fn shrink(&mut self) {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.shrink_to_fit();
+        self.data.owned_mut().shrink_to_fit();
     }
 
     /// Fixes the vector, preventing further modifications.
@@ -88,19 +122,23 @@ impl<T: Copy> Vector<T> {
     /// Returns the number of elements in the vector.
     #[inline]
     pub fn size(&self) -> usize {
-        self.data.len()
+        self.as_slice().len()
     }
 
     /// Returns the capacity of the vector.
     #[inline]
     pub fn capacity(&self) -> usize {
-        self.data.capacity()
+        match &self.data {
+            Storage::Owned(data) => data.capacity(),
+            // Nothing is allocated for mapped memory (same as C++).
+            Storage::Mapped { .. } => 0,
+        }
     }
 
     /// Returns true if the vector is empty.
     #[inline]
     pub fn empty(&self) -> bool {
-        self.data.is_empty()
+        self.as_slice().is_empty()
     }
 
     /// Returns true if the vector is fixed.
@@ -112,7 +150,7 @@ impl<T: Copy> Vector<T> {
     /// Returns the total size in bytes.
     #[inline]
     pub fn total_size(&self) -> usize {
-        std::mem::size_of::<T>() * self.data.len()
+        std::mem::size_of::<T>() * self.size()
     }
 
     /// Returns the I/O size needed for serialization.
@@ -124,7 +162,7 @@ impl<T: Copy> Vector<T> {
     /// Accesses an element by index (const version).
     #[inline]
     pub fn get(&self, index: usize) -> Option<&T> {
-        self.data.get(index)
+        self.as_slice().get(index)
     }
 
     /// Accesses an element by index (mutable version).
@@ -135,26 +173,30 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.get_mut(index)
+        self.data.owned_mut().get_mut(index)
     }
 
     /// Returns a reference to the last element, or None if empty.
     #[inline]
     pub fn back(&self) -> Option<&T> {
-        self.data.last()
+        self.as_slice().last()
     }
 
     /// Returns a mutable reference to the last element, or None if empty.
     #[inline]
     pub fn back_mut(&mut self) -> Option<&mut T> {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        self.data.last_mut()
+        self.data.owned_mut().last_mut()
     }
 
     /// Returns the vector as an immutable slice.
     #[inline]
     pub fn as_slice(&self) -> &[T] {
-        &self.data
+        match &self.data {
+            Storage::Owned(data) => data,
+            // SAFETY: guaranteed by the invariant documented on `Storage::Mapped`.
+            Storage::Mapped { ptr, len } => unsafe { std::slice::from_raw_parts(*ptr, *len) },
+        }
     }
 
     /// Returns the vector as a mutable slice.
@@ -165,7 +207,7 @@ impl<T: Copy> Vector<T> {
     #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        &mut self.data
+        self.data.owned_mut()
     }
 
     /// Clears the vector.
@@ -183,6 +225,14 @@ impl<T: Copy> Vector<T> {
 
     /// Maps the vector from a mapper.
     ///
+    /// The elements are not copied: the vector points directly into the memory
+    /// held by `mapper`. Only if that memory is not aligned for `T` (possible
+    /// with `Mapper::open_memory()` on an arbitrary byte slice) are they copied
+    /// into an owned buffer.
+    ///
+    /// The caller must keep the memory behind `mapper` alive for as long as this
+    /// vector is used. `LoudsTrie` does so by owning the `Mapper`.
+    ///
     /// # Arguments
     ///
     /// * `mapper` - Mapper to read from
@@ -190,7 +240,7 @@ impl<T: Copy> Vector<T> {
     /// # Errors
     ///
     /// Returns an error if mapping fails.
-    pub fn map(&mut self, mapper: &mut Mapper) -> std::io::Result<()> {
+    pub(crate) fn map(&mut self, mapper: &mut Mapper) -> std::io::Result<()> {
         // Read the total size (u64)
         let total_size: u64 = mapper.map_value()?;
 
@@ -203,17 +253,22 @@ impl<T: Copy> Vector<T> {
 
         let num_elements = (total_size as usize) / elem_size;
 
-        // Allocate and map elements
-        self.data.clear();
-        self.data.reserve(num_elements);
-        #[allow(clippy::uninit_vec)]
-        unsafe {
-            self.data.set_len(num_elements);
-        }
-
-        if num_elements > 0 {
-            mapper.map_slice(&mut self.data[..])?;
-        }
+        // Point into the mapped memory instead of copying it
+        let bytes = mapper.map_bytes(num_elements * elem_size)?;
+        let ptr = bytes.as_ptr().cast::<T>();
+        self.data = if ptr.is_aligned() {
+            Storage::Mapped {
+                ptr,
+                len: num_elements,
+            }
+        } else {
+            // SAFETY: `bytes` holds exactly `num_elements` unaligned elements.
+            Storage::Owned(
+                (0..num_elements)
+                    .map(|i| unsafe { ptr.add(i).read_unaligned() })
+                    .collect(),
+            )
+        };
 
         // Skip alignment padding
         let padding = ((8 - (total_size % 8)) % 8) as usize;
@@ -247,16 +302,16 @@ impl<T: Copy> Vector<T> {
         let size = (total_size as usize) / elem_size;
 
         // Allocate and read elements
-        self.data.clear();
-        self.data.reserve(size);
+        let mut data: Vec<T> = Vec::with_capacity(size);
         #[allow(clippy::uninit_vec)]
         unsafe {
-            self.data.set_len(size);
+            data.set_len(size);
         }
 
         if size > 0 {
-            reader.read_slice(&mut self.data[..])?;
+            reader.read_slice(&mut data[..])?;
         }
+        self.data = Storage::Owned(data);
 
         // Skip alignment padding
         let padding = ((8 - (total_size % 8)) % 8) as usize;
@@ -287,8 +342,8 @@ impl<T: Copy> Vector<T> {
         writer.write(&total)?;
 
         // Write array elements
-        if !self.data.is_empty() {
-            writer.write_slice(&self.data[..])?;
+        if !self.empty() {
+            writer.write_slice(self.as_slice())?;
         }
 
         // Write alignment padding to 8 bytes
@@ -312,7 +367,7 @@ impl<T: Copy> std::ops::Index<usize> for Vector<T> {
 
     #[inline]
     fn index(&self, index: usize) -> &Self::Output {
-        &self.data[index]
+        &self.as_slice()[index]
     }
 }
 
@@ -320,7 +375,7 @@ impl<T: Copy> std::ops::IndexMut<usize> for Vector<T> {
     #[inline]
     fn index_mut(&mut self, index: usize) -> &mut Self::Output {
         assert!(!self.fixed, "Cannot modify fixed vector");
-        &mut self.data[index]
+        &mut self.data.owned_mut()[index]
     }
 }
 
@@ -463,5 +518,81 @@ mod tests {
         assert_eq!(data[13], 0);
         assert_eq!(data[14], 0);
         assert_eq!(data[15], 0);
+    }
+
+    /// Serializes `values` followed by a sentinel, returning 8-byte aligned storage.
+    fn serialized_u32s(values: &[u32]) -> Vec<u64> {
+        let mut vec = Vector::new();
+        for &v in values {
+            vec.push_back(v);
+        }
+        let mut writer = Writer::from_vec(Vec::new());
+        vec.write(&mut writer).unwrap();
+        writer.write(&0xDEAD_BEEFu64).unwrap();
+        writer
+            .into_inner()
+            .unwrap()
+            .chunks_exact(8)
+            .map(|c| u64::from_ne_bytes(c.try_into().unwrap()))
+            .collect()
+    }
+
+    fn leak_bytes(words: Vec<u64>) -> &'static [u8] {
+        let words: &'static [u64] = words.leak();
+        // SAFETY: any initialized u64 slice can be viewed as bytes.
+        unsafe { std::slice::from_raw_parts(words.as_ptr().cast(), std::mem::size_of_val(words)) }
+    }
+
+    #[test]
+    fn test_vector_map_is_zero_copy() {
+        // Rust-specific: map() must reference the mapped memory, not copy it
+        let bytes = leak_bytes(serialized_u32s(&[1, 2, 3]));
+        let mut mapper = Mapper::open_memory(bytes);
+        let mut vec: Vector<u32> = Vector::new();
+        vec.map(&mut mapper).unwrap();
+
+        assert_eq!(vec.as_slice(), &[1, 2, 3]);
+        assert_eq!(vec.as_slice().as_ptr().cast::<u8>(), bytes[8..].as_ptr());
+        assert_eq!(vec.capacity(), 0);
+        assert!(vec.fixed());
+        // The alignment padding was skipped
+        assert_eq!(mapper.map_value::<u64>().unwrap(), 0xDEAD_BEEF);
+
+        vec.clear();
+        assert!(vec.empty());
+        vec.push_back(9);
+        assert_eq!(vec.as_slice(), &[9]);
+    }
+
+    #[test]
+    fn test_vector_map_unaligned_falls_back_to_copy() {
+        // Rust-specific: unaligned memory must be copied, not referenced
+        let aligned = leak_bytes(serialized_u32s(&[1, 2, 3]));
+        let mut shifted = vec![0u64; aligned.len() / 8 + 1];
+        // SAFETY: the buffer is large enough for `aligned` shifted by one byte.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                aligned.as_ptr(),
+                shifted.as_mut_ptr().cast::<u8>().add(1),
+                aligned.len(),
+            );
+        }
+        let bytes = &leak_bytes(shifted)[1..1 + aligned.len()];
+        let mut mapper = Mapper::open_memory(bytes);
+        let mut vec: Vector<u32> = Vector::new();
+        vec.map(&mut mapper).unwrap();
+
+        assert_eq!(vec.as_slice(), &[1, 2, 3]);
+        assert_eq!(mapper.map_value::<u64>().unwrap(), 0xDEAD_BEEF);
+    }
+
+    #[test]
+    fn test_vector_map_truncated() {
+        // Rust-specific: a size beyond the end of the data is an error
+        for size in [16u64, u64::MAX] {
+            let mut mapper = Mapper::open_memory(leak_bytes(vec![size, 0]));
+            let mut vec: Vector<u32> = Vector::new();
+            assert!(vec.map(&mut mapper).is_err());
+        }
     }
 }

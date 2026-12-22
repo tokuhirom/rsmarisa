@@ -253,6 +253,19 @@ impl Mapper {
         Ok(())
     }
 
+    /// Returns the next `size` bytes without copying them, and advances.
+    ///
+    /// The slice stays at the same address when the mapper itself is moved.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mapper is not open or if there's insufficient data.
+    pub(crate) fn map_bytes(&mut self, size: usize) -> io::Result<&[u8]> {
+        let start = self.position;
+        self.seek(size)?;
+        Ok(&self.data()[start..start + size])
+    }
+
     /// Seeks forward by the specified number of bytes.
     ///
     /// # Arguments
@@ -271,7 +284,7 @@ impl Mapper {
             ));
         }
 
-        if self.position + size > data.len() {
+        if size > data.len() - self.position {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "Seek past end of data",

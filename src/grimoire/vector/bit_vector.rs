@@ -179,7 +179,7 @@ impl BitVector {
     /// # Errors
     ///
     /// Returns an error if mapping fails or if num_1s > size.
-    pub fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> std::io::Result<()> {
+    pub(crate) fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> std::io::Result<()> {
         // Map units
         self.units.map(mapper)?;
 
