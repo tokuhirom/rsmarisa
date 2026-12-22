@@ -84,6 +84,11 @@ impl Trie {
     /// The file is mapped into memory, and the trie data structures reference
     /// the mapped memory directly, avoiding the need to copy data.
     ///
+    /// The file must not be modified or truncated while the trie is in use:
+    /// changes become visible to searches, and truncation makes them crash
+    /// (SIGBUS on Unix). To update a dictionary that may be in use, write a new
+    /// file and rename it over the old one.
+    ///
     /// # Arguments
     ///
     /// * `filename` - Path to the trie file
@@ -928,6 +933,96 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn test_trie_mmap_searches_match_load() {
+        // Rust-specific: mmap() references the file directly, so exercise every
+        // kind of search (tail, nested tries, cache, select) against load()
+        use tempfile::NamedTempFile;
+
+        let mut keyset = Keyset::new();
+        for i in 0..5000u32 {
+            let key = format!("{:x}/key-{}", i.wrapping_mul(2654435761), i % 97);
+            keyset.push_back_str(&key).unwrap();
+        }
+        let mut trie = Trie::new();
+        trie.build(&mut keyset, 0);
+        let temp_file = NamedTempFile::new().unwrap();
+        let path = temp_file.path().to_str().unwrap();
+        trie.save(path).unwrap();
+
+        let mut loaded = Trie::new();
+        loaded.load(path).unwrap();
+        let mut mapped = Trie::new();
+        mapped.mmap(path).unwrap();
+        // The mapping must stay valid when the trie is moved, also across threads
+        let mapped = std::thread::spawn(move || mapped).join().unwrap();
+        assert_eq!(loaded.io_size(), mapped.io_size());
+
+        let dump = |trie: &Trie, query: &str| {
+            let mut agent = Agent::new();
+            agent.set_query_str(query);
+            let mut found = Vec::new();
+            while trie.predictive_search(&mut agent) {
+                found.push((agent.key().id(), agent.key().as_bytes().to_vec()));
+            }
+            found
+        };
+        let all = dump(&loaded, "");
+        assert_eq!(all.len(), loaded.num_keys());
+        assert_eq!(all, dump(&mapped, ""));
+        assert_eq!(dump(&loaded, "a"), dump(&mapped, "a"));
+
+        for (id, key) in &all {
+            let mut agent = Agent::new();
+            agent.set_query_bytes(key);
+            assert!(mapped.lookup(&mut agent));
+            assert_eq!(agent.key().id(), *id);
+            assert!(mapped.common_prefix_search(&mut agent));
+
+            let mut agent = Agent::new();
+            agent.set_query_id(*id);
+            mapped.reverse_lookup(&mut agent);
+            assert_eq!(agent.key().as_bytes(), &key[..]);
+        }
+
+        // Writing a mapped trie reproduces the file
+        let copy = NamedTempFile::new().unwrap();
+        mapped.save(copy.path().to_str().unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read(path).unwrap(),
+            std::fs::read(copy.path()).unwrap()
+        );
+    }
+
+    #[cfg(feature = "mmap")]
+    #[test]
+    fn test_trie_mmap_truncated_file() {
+        // Rust-specific: a truncated file is an error, and the trie that was
+        // mapped before stays usable
+        use tempfile::NamedTempFile;
+
+        let mut keyset = Keyset::new();
+        keyset.push_back_str("apple").unwrap();
+        let mut trie = Trie::new();
+        trie.build(&mut keyset, 0);
+        let good = NamedTempFile::new().unwrap();
+        trie.save(good.path().to_str().unwrap()).unwrap();
+        let bytes = std::fs::read(good.path()).unwrap();
+
+        let mut mapped = Trie::new();
+        mapped.mmap(good.path().to_str().unwrap()).unwrap();
+        for len in 0..bytes.len() {
+            let bad = NamedTempFile::new().unwrap();
+            std::fs::write(bad.path(), &bytes[..len]).unwrap();
+            assert!(mapped.mmap(bad.path().to_str().unwrap()).is_err());
+        }
+
+        let mut agent = Agent::new();
+        agent.set_query_str("apple");
+        assert!(mapped.lookup(&mut agent));
     }
 
     #[cfg(feature = "mmap")]

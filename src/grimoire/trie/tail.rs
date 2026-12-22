@@ -239,7 +239,7 @@ impl Tail {
     /// # Errors
     ///
     /// Returns an error if mapping fails.
-    pub fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> io::Result<()> {
+    pub(crate) fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> io::Result<()> {
         self.buf.map(mapper)?;
         self.end_flags.map(mapper)?;
         Ok(())

@@ -858,7 +858,9 @@ impl LoudsTrie {
         let mut mapper = Mapper::open_memory(data);
         use crate::grimoire::trie::header::Header;
         Header::new().map(&mut mapper)?;
-        self.map_internal(&mut mapper)?;
+        let mut temp = LoudsTrie::new();
+        temp.map_internal(&mut mapper)?;
+        *self = temp;
         Ok(())
     }
 
@@ -878,9 +880,13 @@ impl LoudsTrie {
         let mut mapper = Mapper::open_file(filename)?;
         use crate::grimoire::trie::header::Header;
         Header::new().map(&mut mapper)?;
-        self.map_internal(&mut mapper)?;
+        // Map into a temporary so that, on failure, `self` is not left with
+        // vectors pointing into a mapping that is about to be dropped.
+        let mut temp = LoudsTrie::new();
+        temp.map_internal(&mut mapper)?;
         // CRITICAL: Keep mapper alive to keep mmap'd memory valid
-        self.mapper = Some(mapper);
+        temp.mapper = Some(mapper);
+        *self = temp;
         Ok(())
     }
 

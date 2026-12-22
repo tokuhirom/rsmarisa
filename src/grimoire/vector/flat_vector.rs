@@ -153,7 +153,7 @@ impl FlatVector {
     /// # Errors
     ///
     /// Returns an error if mapping fails or if value_size > 32.
-    pub fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> std::io::Result<()> {
+    pub(crate) fn map(&mut self, mapper: &mut crate::grimoire::io::Mapper) -> std::io::Result<()> {
         // Map units
         self.units.map(mapper)?;
 
