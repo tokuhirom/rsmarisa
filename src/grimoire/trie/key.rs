@@ -6,6 +6,8 @@
 //! string keys during trie construction and queries, along with associated
 //! metadata like weight, terminal position, or key ID.
 
+use crate::grimoire::algorithm::sort::{reverse_window_of, window_of};
+
 /// Metadata associated with a key (either weight or terminal position).
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum WeightOrTerminal {
@@ -204,6 +206,11 @@ impl<'a> crate::grimoire::algorithm::sort::Sortable for Key<'a> {
     fn length(&self) -> usize {
         self.bytes.len()
     }
+
+    #[inline]
+    fn window(&self, depth: usize) -> u64 {
+        window_of(self.bytes.get(depth..).unwrap_or_default())
+    }
 }
 
 /// Reverse key representing a string accessed in reverse order.
@@ -212,12 +219,8 @@ impl<'a> crate::grimoire::algorithm::sort::Sortable for Key<'a> {
 /// order. This is useful for certain trie construction algorithms.
 #[derive(Debug, Clone, Copy)]
 pub struct ReverseKey<'a> {
-    /// Full byte slice (stored normally).
+    /// Byte slice (stored normally).
     bytes: &'a [u8],
-    /// End position (one past the last byte to access).
-    end: usize,
-    /// Current view length.
-    length: usize,
     /// Weight or terminal position.
     union: WeightOrTerminal,
     /// Key ID.
@@ -235,8 +238,6 @@ impl<'a> ReverseKey<'a> {
     pub fn new() -> Self {
         ReverseKey {
             bytes: &[],
-            end: 0,
-            length: 0,
             union: WeightOrTerminal::default(),
             id: 0,
         }
@@ -253,8 +254,8 @@ impl<'a> ReverseKey<'a> {
     /// Panics if i >= length()
     #[inline]
     pub fn get(&self, i: usize) -> u8 {
-        assert!(i < self.length, "Index out of bounds");
-        self.bytes[self.end - i - 1]
+        assert!(i < self.bytes.len(), "Index out of bounds");
+        self.bytes[self.bytes.len() - i - 1]
     }
 
     /// Creates a reverse substring.
@@ -268,11 +269,11 @@ impl<'a> ReverseKey<'a> {
     ///
     /// Panics if pos or length are out of bounds
     pub fn substr(&mut self, pos: usize, length: usize) {
-        assert!(pos <= self.length, "pos out of bounds");
-        assert!(length <= self.length, "length out of bounds");
-        assert!(pos <= self.length - length, "substring out of bounds");
-        self.end -= pos;
-        self.length = length;
+        assert!(pos <= self.bytes.len(), "pos out of bounds");
+        assert!(length <= self.bytes.len(), "length out of bounds");
+        assert!(pos <= self.bytes.len() - length, "substring out of bounds");
+        let end = self.bytes.len() - pos;
+        self.bytes = &self.bytes[end - length..end];
     }
 
     /// Sets the string content.
@@ -287,8 +288,6 @@ impl<'a> ReverseKey<'a> {
     pub fn set_str(&mut self, bytes: &'a [u8]) {
         assert!(bytes.len() <= u32::MAX as usize, "String too long");
         self.bytes = bytes;
-        self.end = bytes.len();
-        self.length = bytes.len();
     }
 
     /// Sets the weight.
@@ -322,13 +321,13 @@ impl<'a> ReverseKey<'a> {
     /// Returns the forward byte slice.
     #[inline]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes[self.end - self.length..self.end]
+        self.bytes
     }
 
     /// Returns the length of the key.
     #[inline]
     pub fn length(&self) -> usize {
-        self.length
+        self.bytes.len()
     }
 
     /// Returns the weight (if set).
@@ -366,10 +365,10 @@ impl<'a> ReverseKey<'a> {
 
 impl<'a> PartialEq for ReverseKey<'a> {
     fn eq(&self, other: &Self) -> bool {
-        if self.length != other.length {
+        if self.bytes.len() != other.bytes.len() {
             return false;
         }
-        for i in 0..self.length {
+        for i in 0..self.bytes.len() {
             if self.get(i) != other.get(i) {
                 return false;
             }
@@ -388,8 +387,8 @@ impl<'a> PartialOrd for ReverseKey<'a> {
 
 impl<'a> Ord for ReverseKey<'a> {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        for i in 0..self.length {
-            if i == other.length {
+        for i in 0..self.bytes.len() {
+            if i == other.bytes.len() {
                 return std::cmp::Ordering::Greater;
             }
             match self.get(i).cmp(&other.get(i)) {
@@ -397,13 +396,13 @@ impl<'a> Ord for ReverseKey<'a> {
                 other => return other,
             }
         }
-        self.length.cmp(&other.length)
+        self.bytes.len().cmp(&other.bytes.len())
     }
 }
 
 impl<'a> crate::grimoire::algorithm::sort::Sortable for ReverseKey<'a> {
     fn get(&self, index: usize) -> Option<u8> {
-        if index < self.length {
+        if index < self.bytes.len() {
             Some(ReverseKey::get(self, index))
         } else {
             None
@@ -411,7 +410,13 @@ impl<'a> crate::grimoire::algorithm::sort::Sortable for ReverseKey<'a> {
     }
 
     fn length(&self) -> usize {
-        self.length
+        self.bytes.len()
+    }
+
+    #[inline]
+    fn window(&self, depth: usize) -> u64 {
+        let bytes = self.as_bytes();
+        reverse_window_of(&bytes[..bytes.len().saturating_sub(depth)])
     }
 }
 

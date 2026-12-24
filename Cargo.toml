@@ -16,6 +16,7 @@ exclude = [
     "bin/*.rs",
     "tests/cpp_*.cc",
     ".github/",
+    "BENCHMARKS.md",
     "CLAUDE.md",
     "PORTING_STATUS.md",
     "*.marisa",

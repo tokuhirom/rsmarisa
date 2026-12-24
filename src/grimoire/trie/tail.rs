@@ -9,6 +9,7 @@
 //! binary (bit-vector terminated).
 
 use crate::base::TailMode;
+use crate::grimoire::trie::state::State;
 use crate::grimoire::vector::bit_vector::BitVector;
 use crate::grimoire::vector::vector::Vector;
 use std::io;
@@ -143,23 +144,7 @@ impl Tail {
         // C++ tail.cc uses algorithm::sort which compares in ascending order:
         //   lhs[i] < rhs[i] => lhs comes first
         //   shorter string comes first if it's a prefix
-        let entries_slice = entries.as_mut_slice();
-        entries_slice.sort_by(|a, b| {
-            for i in 0..a.length() {
-                if i == b.length() {
-                    // a is longer than b, a comes after
-                    return std::cmp::Ordering::Greater;
-                }
-                let a_byte = a.get(i);
-                let b_byte = b.get(i);
-                if a_byte != b_byte {
-                    // ascending order by byte value
-                    return a_byte.cmp(&b_byte);
-                }
-            }
-            // a is shorter or equal length
-            a.length().cmp(&b.length())
-        });
+        crate::grimoire::algorithm::sort::sort(entries.as_mut_slice());
 
         let mut temp_offsets: Vector<u32> = Vector::new();
         temp_offsets.resize(entries.size(), 0);
@@ -289,31 +274,7 @@ impl Tail {
     /// * `agent` - Agent containing the state with key buffer
     /// * `offset` - Offset into the tail buffer
     pub fn restore(&self, agent: &mut crate::agent::Agent, offset: usize) {
-        // If tail buffer is empty (not built yet), there's nothing to restore
-        if self.buf.empty() {
-            return;
-        }
-
-        let state = agent.state_mut().expect("Agent must have state");
-
-        if self.end_flags.empty() {
-            // Text mode: read until NULL terminator
-            let mut i = offset;
-            while i < self.buf.size() && self.buf[i] != 0 {
-                state.key_buf_mut().push(self.buf[i]);
-                i += 1;
-            }
-        } else {
-            // Binary mode: read until end flag
-            let mut i = offset;
-            loop {
-                state.key_buf_mut().push(self.buf[i]);
-                if self.end_flags.get(i) {
-                    break;
-                }
-                i += 1;
-            }
-        }
+        self.restore_state(agent.state_mut().expect("Agent must have state"), offset);
     }
 
     /// Matches query against tail at the given offset.
@@ -325,81 +286,8 @@ impl Tail {
     /// * `agent` - Agent containing the query and state
     /// * `offset` - Offset into the tail buffer
     pub fn match_tail(&self, agent: &mut crate::agent::Agent, offset: usize) -> bool {
-        // If tail buffer is empty (not built yet), cannot match
-        if self.buf.empty() {
-            return false;
-        }
-
-        // Split-borrow query bytes and state in one shot. Avoids cloning the
-        // query into a temporary Vec per call — match_tail runs inside the
-        // hot trie-lookup loop, so allocations show up clearly in profiles.
-        let (query_bytes, state) = agent.query_bytes_and_state_mut();
-        let mut query_pos = state.query_pos();
-
-        debug_assert!(
-            query_pos < query_bytes.len(),
-            "Query position out of bounds"
-        );
-
-        if self.end_flags.empty() {
-            // Text mode
-            // In C++: const char *const ptr = &buf_[offset] - state.query_pos();
-            // Then ptr[query_pos + i] accesses buf_[offset + i]
-            // We track the initial query_pos and compute: buf[offset + (current_query_pos - initial_query_pos)]
-            let initial_query_pos = query_pos;
-
-            loop {
-                // Access buf[offset + (query_pos - initial_query_pos)]
-                let buf_index = offset + (query_pos - initial_query_pos);
-                if buf_index >= self.buf.size() {
-                    state.set_query_pos(query_pos);
-                    return false; // Unexpected end of buffer
-                }
-                if self.buf[buf_index] != query_bytes[query_pos] {
-                    state.set_query_pos(query_pos);
-                    return false; // Mismatch
-                }
-                query_pos += 1;
-
-                let buf_index = offset + (query_pos - initial_query_pos);
-                if buf_index >= self.buf.size() {
-                    state.set_query_pos(query_pos);
-                    return false; // Unexpected end of buffer
-                }
-                if self.buf[buf_index] == 0 {
-                    state.set_query_pos(query_pos);
-                    return true; // Found null terminator
-                }
-
-                if query_pos >= query_bytes.len() {
-                    state.set_query_pos(query_pos);
-                    return false; // Query exhausted but no null terminator
-                }
-            }
-        } else {
-            // Binary mode
-            let mut i = offset;
-            loop {
-                if self.buf[i] != query_bytes[query_pos] {
-                    state.set_query_pos(query_pos);
-                    return false;
-                }
-                query_pos += 1;
-
-                let is_end = self.end_flags.get(i);
-                i += 1;
-
-                if is_end {
-                    state.set_query_pos(query_pos);
-                    return true;
-                }
-
-                if query_pos >= query_bytes.len() {
-                    state.set_query_pos(query_pos);
-                    return false;
-                }
-            }
-        }
+        let (query, state) = agent.query_bytes_and_state_mut();
+        self.match_state(query, state, offset)
     }
 
     /// Matches query prefix against tail and restores the rest.
@@ -412,82 +300,101 @@ impl Tail {
     /// * `agent` - Agent containing the query and state
     /// * `offset` - Offset into the tail buffer
     pub fn prefix_match(&self, agent: &mut crate::agent::Agent, offset: usize) -> bool {
-        // If tail buffer is empty (not built yet), cannot match
+        let (query, state) = agent.query_bytes_and_state_mut();
+        self.prefix_match_state(query, state, offset)
+    }
+
+    /// Implementation of `restore()` on the state borrowed from the agent.
+    pub(crate) fn restore_state(&self, state: &mut State, offset: usize) {
+        // If tail buffer is empty (not built yet), there's nothing to restore
+        if self.buf.empty() {
+            return;
+        }
+        let tail = &self.buf.as_slice()[offset..];
+        let length = self.tail_length(tail, offset, 0);
+        state.key_buf_mut().extend_from_slice(&tail[..length]);
+    }
+
+    /// Implementation of `match_tail()` on the parts borrowed from the agent.
+    pub(crate) fn match_state(&self, query: &[u8], state: &mut State, offset: usize) -> bool {
+        // If tail buffer is empty (not built yet), no match
         if self.buf.empty() {
             return false;
         }
+        let tail = &self.buf.as_slice()[offset..];
+        let (length, ends) = self.match_length(tail, offset, &query[state.query_pos()..]);
+        state.set_query_pos(state.query_pos() + length);
+        ends
+    }
 
-        // Split-borrow query bytes and state; avoids cloning the query into a
-        // temporary Vec on the hot trie-lookup path.
-        let (query_bytes, state) = agent.query_bytes_and_state_mut();
-        let mut query_pos = state.query_pos();
-
-        if self.end_flags.empty() {
-            // Text mode
-            let start_offset = offset - query_pos;
-            loop {
-                if self.buf[start_offset + query_pos] != query_bytes[query_pos] {
-                    state.set_query_pos(query_pos);
-                    return false;
-                }
-                state.key_buf_mut().push(self.buf[start_offset + query_pos]);
-                query_pos += 1;
-
-                if start_offset + query_pos >= self.buf.size()
-                    || self.buf[start_offset + query_pos] == 0
-                {
-                    state.set_query_pos(query_pos);
-                    return true;
-                }
-
-                if query_pos >= query_bytes.len() {
-                    break;
-                }
-            }
-
-            // Append rest of tail
-            state.set_query_pos(query_pos);
-            let mut i = start_offset + query_pos;
-            while i < self.buf.size() && self.buf[i] != 0 {
-                state.key_buf_mut().push(self.buf[i]);
-                i += 1;
-            }
-            true
-        } else {
-            // Binary mode
-            let mut i = offset;
-            loop {
-                if self.buf[i] != query_bytes[query_pos] {
-                    state.set_query_pos(query_pos);
-                    return false;
-                }
-                state.key_buf_mut().push(self.buf[i]);
-                query_pos += 1;
-
-                let is_end = self.end_flags.get(i);
-                i += 1;
-
-                if is_end {
-                    state.set_query_pos(query_pos);
-                    return true;
-                }
-
-                if query_pos >= query_bytes.len() {
-                    break;
-                }
-            }
-
-            // Append rest of tail
-            state.set_query_pos(query_pos);
-            loop {
-                state.key_buf_mut().push(self.buf[i]);
-                if self.end_flags.get(i) {
-                    break;
-                }
-                i += 1;
-            }
-            true
+    /// Implementation of `prefix_match()` on the parts borrowed from the agent.
+    pub(crate) fn prefix_match_state(
+        &self,
+        query: &[u8],
+        state: &mut State,
+        offset: usize,
+    ) -> bool {
+        // If tail buffer is empty (not built yet), no match
+        if self.buf.empty() {
+            return false;
         }
+        let tail = &self.buf.as_slice()[offset..];
+        let query = &query[state.query_pos()..];
+        let (length, ends) = self.match_length(tail, offset, query);
+        state.set_query_pos(state.query_pos() + length);
+
+        // On a mismatch, the bytes matched so far still go to the key buffer
+        // (same as C++).
+        let restored = if ends || length < query.len() {
+            length
+        } else {
+            self.tail_length(tail, offset, length)
+        };
+        state.key_buf_mut().extend_from_slice(&tail[..restored]);
+        ends || length == query.len()
+    }
+
+    /// Compares `tail`, which starts at `offset`, with `query`.
+    ///
+    /// Returns the number of matching bytes, and whether that is the whole tail
+    /// string.
+    #[inline]
+    fn match_length(&self, tail: &[u8], offset: usize, query: &[u8]) -> (usize, bool) {
+        let text = self.end_flags.empty();
+        for (i, (a, b)) in tail.iter().zip(query).enumerate() {
+            if a != b {
+                return (i, false);
+            }
+            let ends = if text {
+                tail.get(i + 1).is_none_or(|&next| next == 0)
+            } else {
+                self.end_flags.get(offset + i)
+            };
+            if ends {
+                return (i + 1, true);
+            }
+        }
+        (query.len().min(tail.len()), false)
+    }
+
+    /// Returns the length of the tail string in `tail`, which starts at
+    /// `offset`, given that it is longer than `from`.
+    #[inline]
+    fn tail_length(&self, tail: &[u8], offset: usize, from: usize) -> usize {
+        let mut length = from;
+        if self.end_flags.empty() {
+            // Text mode: up to the null terminator
+            while length < tail.len() && tail[length] != 0 {
+                length += 1;
+            }
+        } else {
+            // Binary mode: up to and including the byte with the end flag
+            while !self.end_flags.get(offset + length) {
+                length += 1;
+            }
+            length += 1;
+        }
+        length
     }
 
     /// Clears the tail.
