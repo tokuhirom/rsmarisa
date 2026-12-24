@@ -6,6 +6,8 @@
 //! reverse order. It stores a byte slice, length, and ID for sorting
 //! and building the trie structure.
 
+use crate::grimoire::algorithm::sort::reverse_window_of;
+
 /// Entry representing a key during trie construction.
 ///
 /// Entry holds a string accessed in reverse order (similar to how the
@@ -153,6 +155,12 @@ impl<'a> crate::grimoire::algorithm::sort::Sortable for Entry<'a> {
 
     fn length(&self) -> usize {
         Entry::length(self)
+    }
+
+    #[inline]
+    fn window(&self, depth: usize) -> u64 {
+        let bytes = self.as_bytes();
+        reverse_window_of(&bytes[..bytes.len().saturating_sub(depth)])
     }
 }
 

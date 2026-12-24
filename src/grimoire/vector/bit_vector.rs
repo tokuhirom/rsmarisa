@@ -346,19 +346,8 @@ impl BitVector {
         debug_assert!(i <= self.size, "Index out of bounds");
 
         let rank_index = &self.ranks[i / 512];
-        let mut offset = rank_index.abs();
-
         // Add relative rank based on 64-bit block position within 512-bit block
-        match (i / 64) % 8 {
-            1 => offset += rank_index.rel1(),
-            2 => offset += rank_index.rel2(),
-            3 => offset += rank_index.rel3(),
-            4 => offset += rank_index.rel4(),
-            5 => offset += rank_index.rel5(),
-            6 => offset += rank_index.rel6(),
-            7 => offset += rank_index.rel7(),
-            _ => {} // case 0: no addition needed
-        }
+        let mut offset = rank_index.abs() + rank_index.rel((i / 64) % 8);
 
         // Add popcount of bits in the final partial unit
         let bit_offset = i % 64;

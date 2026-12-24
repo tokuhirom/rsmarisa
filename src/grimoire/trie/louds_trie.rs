@@ -12,6 +12,8 @@ use crate::grimoire::io::{Mapper, Reader, Writer};
 use crate::grimoire::trie::cache::Cache;
 use crate::grimoire::trie::config::Config;
 use crate::grimoire::trie::key::{Key, ReverseKey};
+use crate::grimoire::trie::range::{Range, WeightedRange, make_weighted_range};
+use crate::grimoire::trie::state::State;
 use crate::grimoire::trie::tail::Tail;
 use crate::grimoire::vector::bit_vector::BitVector;
 use crate::grimoire::vector::flat_vector::FlatVector;
@@ -307,7 +309,7 @@ impl LoudsTrie {
         trie_id: usize,
     ) {
         use crate::grimoire::algorithm::sort;
-        use crate::grimoire::trie::range::{Range, WeightedRange, make_range, make_weighted_range};
+        use crate::grimoire::trie::range::make_range;
         use std::collections::VecDeque;
 
         // Set IDs for sorting
@@ -321,6 +323,9 @@ impl LoudsTrie {
             sort::sort(key_slice)
         };
         self.reserve_cache(config, trie_id, num_keys);
+        let common_lengths = common_lengths(keys.as_slice(), |lhs, rhs| {
+            common_length(lhs.as_bytes().iter(), rhs.as_bytes().iter())
+        });
 
         // Initialize LOUDS with root
         self.louds.push_back(true);
@@ -354,32 +359,7 @@ impl LoudsTrie {
             }
 
             // Group by first character, accumulating weights
-            w_ranges.clear();
-            let mut weight = keys[range.begin()].weight() as f64;
-            let mut group_start = range.begin();
-
-            for i in (range.begin() + 1)..range.end() {
-                if range.key_pos() >= keys[i - 1].length()
-                    || range.key_pos() >= keys[i].length()
-                    || keys[i - 1].get(range.key_pos()) != keys[i].get(range.key_pos())
-                {
-                    w_ranges.push(make_weighted_range(
-                        group_start,
-                        i,
-                        range.key_pos(),
-                        weight as f32,
-                    ));
-                    group_start = i;
-                    weight = 0.0;
-                }
-                weight += keys[i].weight() as f64;
-            }
-            w_ranges.push(make_weighted_range(
-                group_start,
-                range.end(),
-                range.key_pos(),
-                weight as f32,
-            ));
+            split_range(&range, &common_lengths, |i| keys[i].weight(), &mut w_ranges);
 
             // Sort by weight if configured
             if config.node_order() == crate::base::NodeOrder::Weight {
@@ -393,30 +373,18 @@ impl LoudsTrie {
 
             // Process each group
             for w_range in &mut w_ranges {
-                // Find common prefix length
-                let mut key_pos = w_range.key_pos() + 1;
-                while key_pos < keys[w_range.begin()].length() {
-                    let mut all_same = true;
-                    for j in (w_range.begin() + 1)..w_range.end() {
-                        if key_pos >= keys[j - 1].length()
-                            || key_pos >= keys[j].length()
-                            || keys[j - 1].get(key_pos) != keys[j].get(key_pos)
-                        {
-                            all_same = false;
-                            break;
-                        }
-                    }
-                    if !all_same {
-                        break;
-                    }
-                    key_pos += 1;
-                }
+                // The common prefix of the group ends here
+                let key_pos = if w_range.end() - w_range.begin() == 1 {
+                    keys[w_range.begin()].length()
+                } else {
+                    w_range.key_pos()
+                };
 
                 // Add to cache (stub - will implement later)
-                let label = keys[w_range.begin()].get(w_range.key_pos());
+                let label = keys[w_range.begin()].get(range.key_pos());
                 self.cache_entry(node_id, self.bases.size(), w_range.weight(), label);
 
-                if key_pos == w_range.key_pos() + 1 {
+                if key_pos == range.key_pos() + 1 {
                     // Single character - store in bases
                     self.bases.push_back(label);
                     self.link_flags.push_back(false);
@@ -425,8 +393,8 @@ impl LoudsTrie {
                     self.bases.push_back(0);
                     self.link_flags.push_back(true);
 
-                    let start = w_range.key_pos();
-                    let len = key_pos - w_range.key_pos();
+                    let start = range.key_pos();
+                    let len = key_pos - range.key_pos();
                     let key_bytes = keys[w_range.begin()].as_bytes();
                     let substring = &key_bytes[start..start + len];
                     // Store raw pointer to avoid borrow checker issues
@@ -571,7 +539,7 @@ impl LoudsTrie {
         trie_id: usize,
     ) {
         use crate::grimoire::algorithm::sort;
-        use crate::grimoire::trie::range::{Range, WeightedRange, make_range, make_weighted_range};
+        use crate::grimoire::trie::range::make_range;
         use std::collections::VecDeque;
 
         // Set IDs for sorting
@@ -585,6 +553,9 @@ impl LoudsTrie {
             sort::sort(key_slice)
         };
         self.reserve_cache(config, trie_id, num_keys);
+        let common_lengths = common_lengths(keys.as_slice(), |lhs, rhs| {
+            common_length(lhs.as_bytes().iter().rev(), rhs.as_bytes().iter().rev())
+        });
 
         // Initialize LOUDS with root
         self.louds.push_back(true);
@@ -617,32 +588,7 @@ impl LoudsTrie {
             }
 
             // Group by first character, accumulating weights
-            w_ranges.clear();
-            let mut weight = keys[range.begin()].weight() as f64;
-            let mut group_start = range.begin();
-
-            for i in (range.begin() + 1)..range.end() {
-                if range.key_pos() >= keys[i - 1].length()
-                    || range.key_pos() >= keys[i].length()
-                    || keys[i - 1].get(range.key_pos()) != keys[i].get(range.key_pos())
-                {
-                    w_ranges.push(make_weighted_range(
-                        group_start,
-                        i,
-                        range.key_pos(),
-                        weight as f32,
-                    ));
-                    group_start = i;
-                    weight = 0.0;
-                }
-                weight += keys[i].weight() as f64;
-            }
-            w_ranges.push(make_weighted_range(
-                group_start,
-                range.end(),
-                range.key_pos(),
-                weight as f32,
-            ));
+            split_range(&range, &common_lengths, |i| keys[i].weight(), &mut w_ranges);
 
             // Sort by weight if configured
             if config.node_order() == crate::base::NodeOrder::Weight {
@@ -656,31 +602,19 @@ impl LoudsTrie {
 
             // Process each group
             for w_range in &mut w_ranges {
-                // Find common prefix length
-                let mut key_pos = w_range.key_pos() + 1;
-                while key_pos < keys[w_range.begin()].length() {
-                    let mut all_same = true;
-                    for j in (w_range.begin() + 1)..w_range.end() {
-                        if key_pos >= keys[j - 1].length()
-                            || key_pos >= keys[j].length()
-                            || keys[j - 1].get(key_pos) != keys[j].get(key_pos)
-                        {
-                            all_same = false;
-                            break;
-                        }
-                    }
-                    if !all_same {
-                        break;
-                    }
-                    key_pos += 1;
-                }
+                // The common prefix of the group ends here
+                let key_pos = if w_range.end() - w_range.begin() == 1 {
+                    keys[w_range.begin()].length()
+                } else {
+                    w_range.key_pos()
+                };
 
                 // Add to cache (for ReverseKey, use get_cache_id without label)
                 self.cache_entry_reverse(node_id, self.bases.size(), w_range.weight());
 
-                if key_pos == w_range.key_pos() + 1 {
+                if key_pos == range.key_pos() + 1 {
                     // Single character - store in bases
-                    let label = keys[w_range.begin()].get(w_range.key_pos());
+                    let label = keys[w_range.begin()].get(range.key_pos());
                     self.bases.push_back(label);
                     self.link_flags.push_back(false);
                 } else {
@@ -688,8 +622,8 @@ impl LoudsTrie {
                     self.bases.push_back(0);
                     self.link_flags.push_back(true);
 
-                    let start = w_range.key_pos();
-                    let len = key_pos - w_range.key_pos();
+                    let start = range.key_pos();
+                    let len = key_pos - range.key_pos();
                     let key_bytes = keys[w_range.begin()].as_bytes();
                     // For ReverseKey: as_bytes() returns forward bytes, but start/len
                     // are indices in the reversed access order. We need to convert
@@ -1084,24 +1018,21 @@ impl LoudsTrie {
     ///
     /// Panics if agent doesn't have state initialized.
     pub fn lookup(&self, agent: &mut crate::agent::Agent) -> bool {
-        assert!(agent.has_state(), "Agent must have state initialized");
+        let (query, state) = agent.query_bytes_and_state_mut();
 
         // Initialize for lookup
-        {
-            let state = agent.state_mut().expect("Agent must have state");
-            state.lookup_init();
-        }
+        state.lookup_init();
 
         // Traverse trie following query
-        let query_len = agent.query().length();
-        while agent.state().expect("Agent must have state").query_pos() < query_len {
-            if !self.find_child(agent) {
+        let query_len = query.len();
+        while state.query_pos() < query_len {
+            if !self.find_child(query, state) {
                 return false;
             }
         }
 
         // Check if this node is a terminal (end of a key)
-        let node_id = agent.state().expect("Agent must have state").node_id();
+        let node_id = state.node_id();
         if !self.terminal_flags.get(node_id) {
             return false;
         }
@@ -1132,17 +1063,12 @@ impl LoudsTrie {
         assert!(key_id < self.size(), "Key ID out of range");
 
         // Initialize for reverse lookup
-        {
-            let state = agent.state_mut().expect("Agent must have state");
-            state.reverse_lookup_init();
-        }
+        let state = agent.state_mut().expect("Agent must have state");
+        state.reverse_lookup_init();
 
         // Find the terminal node for this key ID
         let node_id = self.terminal_flags.select1(key_id);
-        {
-            let state = agent.state_mut().expect("Agent must have state");
-            state.set_node_id(node_id);
-        }
+        state.set_node_id(node_id);
 
         // Handle root node case
         if node_id == 0 {
@@ -1156,31 +1082,20 @@ impl LoudsTrie {
         loop {
             if self.link_flags.get(current_node) {
                 // Save position before restore
-                let prev_key_pos = agent
-                    .state()
-                    .expect("Agent must have state")
-                    .key_buf()
-                    .len();
+                let prev_key_pos = state.key_buf().len();
 
-                self.restore(agent, self.get_link_simple(current_node));
+                self.restore(state, self.get_link_simple(current_node));
 
                 // Reverse the newly added portion
-                let state = agent.state_mut().expect("Agent must have state");
                 let key_buf = state.key_buf_mut();
                 key_buf[prev_key_pos..].reverse();
             } else {
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .key_buf_mut()
-                    .push(self.bases[current_node]);
+                state.key_buf_mut().push(self.bases[current_node]);
             }
 
             if current_node <= self.num_l1_nodes {
                 // Reverse entire key buffer
-                let state = agent.state_mut().expect("Agent must have state");
                 state.key_buf_mut().reverse();
-                let _ = state;
 
                 agent.set_key_from_state_buf();
                 agent.set_key_id(key_id);
@@ -1188,25 +1103,21 @@ impl LoudsTrie {
             }
 
             current_node = self.louds.select1(current_node) - current_node - 1;
-            agent
-                .state_mut()
-                .expect("Agent must have state")
-                .set_node_id(current_node);
+            state.set_node_id(current_node);
         }
     }
 
     /// Finds a child node matching the current query character.
     ///
     /// Internal helper for lookup operation.
-    fn find_child(&self, agent: &mut crate::agent::Agent) -> bool {
-        let state = agent.state().expect("Agent must have state");
+    fn find_child(&self, query: &[u8], state: &mut State) -> bool {
         let query_pos = state.query_pos();
-        let query_len = agent.query().length();
+        let query_len = query.len();
 
         debug_assert!(query_pos < query_len, "Query position out of bounds");
 
         let node_id = state.node_id();
-        let query_char = agent.query().as_bytes()[query_pos];
+        let query_char = query[query_pos];
 
         // Check cache first. Copy the entry (12B) so subsequent field reads
         // hit registers/stack instead of repeating the Vector bounds check.
@@ -1215,20 +1126,14 @@ impl LoudsTrie {
         if node_id == cache_entry.parent() {
             use crate::base::INVALID_EXTRA;
             if cache_entry.extra() != INVALID_EXTRA as usize {
-                if !self.match_link(agent, cache_entry.link()) {
+                if !self.match_link(query, state, cache_entry.link()) {
                     return false;
                 }
             } else {
                 let new_pos = query_pos + 1;
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .set_query_pos(new_pos);
+                state.set_query_pos(new_pos);
             }
-            agent
-                .state_mut()
-                .expect("Agent must have state")
-                .set_node_id(cache_entry.child());
+            state.set_node_id(cache_entry.child());
             return true;
         }
 
@@ -1239,40 +1144,31 @@ impl LoudsTrie {
         }
 
         let mut current_node = louds_pos - node_id - 1;
-        agent
-            .state_mut()
-            .expect("Agent must have state")
-            .set_node_id(current_node);
+        state.set_node_id(current_node);
 
         let mut link_id = crate::base::INVALID_LINK_ID as usize;
 
         loop {
             if self.link_flags.get(current_node) {
                 link_id = self.update_link_id(link_id, current_node);
-                let prev_query_pos = agent.state().expect("Agent must have state").query_pos();
+                let prev_query_pos = state.query_pos();
 
-                if self.match_link(agent, self.get_link_with_id(current_node, link_id)) {
+                if self.match_link(query, state, self.get_link_with_id(current_node, link_id)) {
                     return true;
                 }
 
-                if agent.state().expect("Agent must have state").query_pos() != prev_query_pos {
+                if state.query_pos() != prev_query_pos {
                     return false;
                 }
             } else if self.bases[current_node] == query_char {
                 let new_pos = query_pos + 1;
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .set_query_pos(new_pos);
+                state.set_query_pos(new_pos);
                 return true;
             }
 
             current_node += 1;
             louds_pos += 1;
-            agent
-                .state_mut()
-                .expect("Agent must have state")
-                .set_node_id(current_node);
+            state.set_node_id(current_node);
 
             if !self.louds.get(louds_pos) {
                 break;
@@ -1297,11 +1193,10 @@ impl LoudsTrie {
     pub fn common_prefix_search(&self, agent: &mut crate::agent::Agent) -> bool {
         use crate::grimoire::trie::state::StatusCode;
 
-        assert!(agent.has_state(), "Agent must have state initialized");
+        let (query, state) = agent.query_bytes_and_state_mut();
 
         // Check if search is complete
         {
-            let state = agent.state().expect("Agent must have state");
             if state.status_code() == StatusCode::EndOfCommonPrefixSearch {
                 return false;
             }
@@ -1309,17 +1204,13 @@ impl LoudsTrie {
 
         // Initialize on first call
         {
-            let state = agent.state().expect("Agent must have state");
             if state.status_code() != StatusCode::ReadyToCommonPrefixSearch {
-                let _ = state;
-                let state = agent.state_mut().expect("Agent must have state");
                 state.common_prefix_search_init();
 
                 // Check if root is terminal
                 let node_id = state.node_id();
                 if self.terminal_flags.get(node_id) {
                     let query_pos = state.query_pos();
-                    let _ = state;
 
                     let key_id = self.terminal_flags.rank1(node_id);
                     agent.set_key_from_query_prefix(query_pos);
@@ -1330,19 +1221,16 @@ impl LoudsTrie {
         }
 
         // Search for prefix matches
-        let query_len = agent.query().length();
-        while agent.state().expect("Agent must have state").query_pos() < query_len {
-            if !self.find_child(agent) {
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .set_status_code(StatusCode::EndOfCommonPrefixSearch);
+        let query_len = query.len();
+        while state.query_pos() < query_len {
+            if !self.find_child(query, state) {
+                state.set_status_code(StatusCode::EndOfCommonPrefixSearch);
                 return false;
             }
 
-            let node_id = agent.state().expect("Agent must have state").node_id();
+            let node_id = state.node_id();
             if self.terminal_flags.get(node_id) {
-                let query_pos = agent.state().expect("Agent must have state").query_pos();
+                let query_pos = state.query_pos();
                 let key_id = self.terminal_flags.rank1(node_id);
                 agent.set_key_from_query_prefix(query_pos);
                 agent.set_key_id(key_id);
@@ -1350,10 +1238,7 @@ impl LoudsTrie {
             }
         }
 
-        agent
-            .state_mut()
-            .expect("Agent must have state")
-            .set_status_code(StatusCode::EndOfCommonPrefixSearch);
+        state.set_status_code(StatusCode::EndOfCommonPrefixSearch);
         false
     }
 
@@ -1373,11 +1258,10 @@ impl LoudsTrie {
         use crate::grimoire::trie::history::History;
         use crate::grimoire::trie::state::StatusCode;
 
-        assert!(agent.has_state(), "Agent must have state initialized");
+        let (query, state) = agent.query_bytes_and_state_mut();
 
         // Check if search is complete
         {
-            let state = agent.state().expect("Agent must have state");
             if state.status_code() == StatusCode::EndOfPredictiveSearch {
                 return false;
             }
@@ -1385,23 +1269,15 @@ impl LoudsTrie {
 
         // Initialize on first call
         {
-            let state = agent.state().expect("Agent must have state");
             if state.status_code() != StatusCode::ReadyToPredictiveSearch {
-                let _ = state;
-                let query_len = agent.query().length();
-                let state = agent.state_mut().expect("Agent must have state");
+                let query_len = query.len();
                 state.predictive_search_init();
-                let _ = state;
-                while agent.state().expect("Agent must have state").query_pos() < query_len {
-                    if !self.predictive_find_child(agent) {
-                        agent
-                            .state_mut()
-                            .expect("Agent must have state")
-                            .set_status_code(StatusCode::EndOfPredictiveSearch);
+                while state.query_pos() < query_len {
+                    if !self.predictive_find_child(query, state) {
+                        state.set_status_code(StatusCode::EndOfPredictiveSearch);
                         return false;
                     }
                 }
-                let state = agent.state_mut().expect("Agent must have state");
 
                 // Push initial history
                 let mut history = History::new();
@@ -1413,8 +1289,6 @@ impl LoudsTrie {
                 // Check if current node is terminal
                 let node_id = state.node_id();
                 if self.terminal_flags.get(node_id) {
-                    let _ = state;
-
                     agent.set_key_from_state_buf();
                     let key_id = self.terminal_flags.rank1(node_id);
                     agent.set_key_id(key_id);
@@ -1425,31 +1299,21 @@ impl LoudsTrie {
 
         // Enumerate all keys under current node
         loop {
-            let (history_pos, history_size) = {
-                let state = agent.state().expect("Agent must have state");
-                (state.history_pos(), state.history_size())
-            };
+            let (history_pos, history_size) = { (state.history_pos(), state.history_size()) };
 
             if history_pos == history_size {
                 // Need to create next child
-                let current_history = {
-                    let state = agent.state().expect("Agent must have state");
-                    *state.history_back()
-                };
+                let current_history = { *state.history_back() };
 
                 let mut next = History::new();
                 next.set_louds_pos(self.louds.select0(current_history.node_id()) + 1);
                 next.set_node_id(next.louds_pos() - current_history.node_id() - 1);
 
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .push_history(next);
+                state.push_history(next);
             }
 
             // Get next history entry
             let link_flag = {
-                let state = agent.state_mut().expect("Agent must have state");
                 let next = state.history_at_mut(history_pos);
                 let louds_pos = next.louds_pos();
                 let link_flag = self.louds.get(louds_pos);
@@ -1459,7 +1323,6 @@ impl LoudsTrie {
 
             if link_flag {
                 // This is a child node
-                let state = agent.state_mut().expect("Agent must have state");
                 state.set_history_pos(history_pos + 1);
 
                 let next_node_id = state.history_at(history_pos).node_id();
@@ -1468,11 +1331,9 @@ impl LoudsTrie {
                 if self.link_flags.get(next_node_id) {
                     let new_link_id = self.update_link_id(next_link_id, next_node_id);
                     state.history_at_mut(history_pos).set_link_id(new_link_id);
-                    let _ = state;
 
-                    self.restore(agent, self.get_link_with_id(next_node_id, new_link_id));
+                    self.restore(state, self.get_link_with_id(next_node_id, new_link_id));
 
-                    let state = agent.state_mut().expect("Agent must have state");
                     let key_len = state.key_buf().len();
                     state.history_at_mut(history_pos).set_key_pos(key_len);
                 } else {
@@ -1483,7 +1344,6 @@ impl LoudsTrie {
 
                 // Check if terminal
                 if self.terminal_flags.get(next_node_id) {
-                    let state = agent.state_mut().expect("Agent must have state");
                     let next_key_id = state.history_at(history_pos).key_id();
 
                     use crate::base::INVALID_KEY_ID;
@@ -1497,15 +1357,12 @@ impl LoudsTrie {
                         id
                     };
 
-                    let _ = state;
-
                     agent.set_key_from_state_buf();
                     agent.set_key_id(key_id);
                     return true;
                 }
             } else if history_pos != 1 {
                 // Backtrack
-                let state = agent.state_mut().expect("Agent must have state");
                 let current = state.history_at_mut(history_pos - 1);
                 current.set_node_id(current.node_id() + 1);
 
@@ -1514,10 +1371,7 @@ impl LoudsTrie {
                 state.set_history_pos(history_pos - 1);
             } else {
                 // No more results
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .set_status_code(StatusCode::EndOfPredictiveSearch);
+                state.set_status_code(StatusCode::EndOfPredictiveSearch);
                 return false;
             }
         }
@@ -1526,15 +1380,14 @@ impl LoudsTrie {
     /// Finds a child node for predictive search.
     ///
     /// Similar to find_child but also appends to key buffer.
-    fn predictive_find_child(&self, agent: &mut crate::agent::Agent) -> bool {
-        let state = agent.state().expect("Agent must have state");
+    fn predictive_find_child(&self, query: &[u8], state: &mut State) -> bool {
         let query_pos = state.query_pos();
-        let query_len = agent.query().length();
+        let query_len = query.len();
 
         debug_assert!(query_pos < query_len, "Query position out of bounds");
 
         let node_id = state.node_id();
-        let query_char = agent.query().as_bytes()[query_pos];
+        let query_char = query[query_pos];
 
         // Check cache first. Copy the entry (12B) so subsequent field reads
         // hit registers/stack instead of repeating the Vector bounds check.
@@ -1543,20 +1396,14 @@ impl LoudsTrie {
         if node_id == cache_entry.parent() {
             use crate::base::INVALID_EXTRA;
             if cache_entry.extra() != INVALID_EXTRA as usize {
-                let _ = state;
-                if !self.prefix_match(agent, cache_entry.link()) {
+                if !self.prefix_match(query, state, cache_entry.link()) {
                     return false;
                 }
             } else {
-                let _ = state;
-                let state = agent.state_mut().expect("Agent must have state");
                 state.key_buf_mut().push(cache_entry.label());
                 state.set_query_pos(query_pos + 1);
             }
-            agent
-                .state_mut()
-                .expect("Agent must have state")
-                .set_node_id(cache_entry.child());
+            state.set_node_id(cache_entry.child());
             return true;
         }
 
@@ -1567,28 +1414,23 @@ impl LoudsTrie {
         }
 
         let mut current_node = louds_pos - node_id - 1;
-        let _ = state;
-        agent
-            .state_mut()
-            .expect("Agent must have state")
-            .set_node_id(current_node);
+        state.set_node_id(current_node);
 
         let mut link_id = crate::base::INVALID_LINK_ID as usize;
 
         loop {
             if self.link_flags.get(current_node) {
                 link_id = self.update_link_id(link_id, current_node);
-                let prev_query_pos = agent.state().expect("Agent must have state").query_pos();
+                let prev_query_pos = state.query_pos();
 
-                if self.prefix_match(agent, self.get_link_with_id(current_node, link_id)) {
+                if self.prefix_match(query, state, self.get_link_with_id(current_node, link_id)) {
                     return true;
                 }
 
-                if agent.state().expect("Agent must have state").query_pos() != prev_query_pos {
+                if state.query_pos() != prev_query_pos {
                     return false;
                 }
             } else if self.bases[current_node] == query_char {
-                let state = agent.state_mut().expect("Agent must have state");
                 state.key_buf_mut().push(self.bases[current_node]);
                 state.set_query_pos(query_pos + 1);
                 return true;
@@ -1596,10 +1438,7 @@ impl LoudsTrie {
 
             current_node += 1;
             louds_pos += 1;
-            agent
-                .state_mut()
-                .expect("Agent must have state")
-                .set_node_id(current_node);
+            state.set_node_id(current_node);
 
             if !self.louds.get(louds_pos) {
                 break;
@@ -1665,11 +1504,11 @@ impl LoudsTrie {
     ///
     /// Delegates to either next trie or tail storage.
     #[inline]
-    fn restore(&self, agent: &mut crate::agent::Agent, link: usize) {
+    fn restore(&self, state: &mut State, link: usize) {
         if let Some(ref next) = self.next_trie {
-            next.restore_(agent, link);
+            next.restore_(state, link);
         } else {
-            self.tail.restore(agent, link);
+            self.tail.restore_state(state, link);
         }
     }
 
@@ -1677,11 +1516,11 @@ impl LoudsTrie {
     ///
     /// Delegates to either next trie or tail storage.
     #[inline]
-    fn match_link(&self, agent: &mut crate::agent::Agent, link: usize) -> bool {
+    fn match_link(&self, query: &[u8], state: &mut State, link: usize) -> bool {
         if let Some(ref next) = self.next_trie {
-            next.match_(agent, link)
+            next.match_(query, state, link)
         } else {
-            self.tail.match_tail(agent, link)
+            self.tail.match_state(query, state, link)
         }
     }
 
@@ -1689,17 +1528,17 @@ impl LoudsTrie {
     ///
     /// Delegates to either next trie or tail storage.
     #[inline]
-    fn prefix_match(&self, agent: &mut crate::agent::Agent, link: usize) -> bool {
+    fn prefix_match(&self, query: &[u8], state: &mut State, link: usize) -> bool {
         if let Some(ref next) = self.next_trie {
-            next.prefix_match_(agent, link)
+            next.prefix_match_(query, state, link)
         } else {
-            self.tail.prefix_match(agent, link)
+            self.tail.prefix_match_state(query, state, link)
         }
     }
 
     /// Internal restore implementation for recursive calls.
     #[inline]
-    fn restore_(&self, agent: &mut crate::agent::Agent, node_id: usize) {
+    fn restore_(&self, state: &mut State, node_id: usize) {
         debug_assert!(node_id != 0, "Node ID must not be 0");
 
         let mut node_id = node_id;
@@ -1710,13 +1549,9 @@ impl LoudsTrie {
             if node_id == cache_entry.child() {
                 use crate::base::INVALID_EXTRA;
                 if cache_entry.extra() != INVALID_EXTRA as usize {
-                    self.restore(agent, cache_entry.link());
+                    self.restore(state, cache_entry.link());
                 } else {
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .key_buf_mut()
-                        .push(cache_entry.label());
+                    state.key_buf_mut().push(cache_entry.label());
                 }
 
                 node_id = cache_entry.parent();
@@ -1727,13 +1562,9 @@ impl LoudsTrie {
             }
 
             if self.link_flags.get(node_id) {
-                self.restore(agent, self.get_link_simple(node_id));
+                self.restore(state, self.get_link_simple(node_id));
             } else {
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .key_buf_mut()
-                    .push(self.bases[node_id]);
+                state.key_buf_mut().push(self.bases[node_id]);
             }
 
             if node_id <= self.num_l1_nodes {
@@ -1744,9 +1575,9 @@ impl LoudsTrie {
     }
 
     /// Internal match implementation for recursive calls.
-    fn match_(&self, agent: &mut crate::agent::Agent, node_id: usize) -> bool {
-        let query_len = agent.query().length();
-        let mut query_pos = agent.state().expect("Agent must have state").query_pos();
+    fn match_(&self, query: &[u8], state: &mut State, node_id: usize) -> bool {
+        let query_len = query.len();
+        let mut query_pos = state.query_pos();
 
         debug_assert!(query_pos < query_len, "Query position out of bounds");
         debug_assert!(node_id != 0, "Node ID must not be 0");
@@ -1759,17 +1590,14 @@ impl LoudsTrie {
             if node_id == cache_entry.child() {
                 use crate::base::INVALID_EXTRA;
                 if cache_entry.extra() != INVALID_EXTRA as usize {
-                    if !self.match_link(agent, cache_entry.link()) {
+                    if !self.match_link(query, state, cache_entry.link()) {
                         return false;
                     }
                     // Re-sync local query_pos after match_link may have modified agent state
-                    query_pos = agent.state().expect("Agent must have state").query_pos();
-                } else if cache_entry.label() == agent.query().as_bytes()[query_pos] {
+                    query_pos = state.query_pos();
+                } else if cache_entry.label() == query[query_pos] {
                     query_pos += 1;
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .set_query_pos(query_pos);
+                    state.set_query_pos(query_pos);
                 } else {
                     return false;
                 }
@@ -1786,23 +1614,23 @@ impl LoudsTrie {
 
             if self.link_flags.get(node_id) {
                 if self.next_trie.is_some() {
-                    if !self.match_link(agent, self.get_link_simple(node_id)) {
+                    if !self.match_link(query, state, self.get_link_simple(node_id)) {
                         return false;
                     }
                     // Re-sync local query_pos after match_link may have modified agent state
-                    query_pos = agent.state().expect("Agent must have state").query_pos();
-                } else if !self.tail.match_tail(agent, self.get_link_simple(node_id)) {
+                    query_pos = state.query_pos();
+                } else if !self
+                    .tail
+                    .match_state(query, state, self.get_link_simple(node_id))
+                {
                     return false;
                 } else {
                     // Re-sync local query_pos after tail.match_tail may have modified agent state
-                    query_pos = agent.state().expect("Agent must have state").query_pos();
+                    query_pos = state.query_pos();
                 }
-            } else if self.bases[node_id] == agent.query().as_bytes()[query_pos] {
+            } else if self.bases[node_id] == query[query_pos] {
                 query_pos += 1;
-                agent
-                    .state_mut()
-                    .expect("Agent must have state")
-                    .set_query_pos(query_pos);
+                state.set_query_pos(query_pos);
             } else {
                 return false;
             }
@@ -1819,9 +1647,9 @@ impl LoudsTrie {
 
     /// Internal prefix match implementation for recursive calls.
     #[inline]
-    fn prefix_match_(&self, agent: &mut crate::agent::Agent, node_id: usize) -> bool {
-        let query_len = agent.query().length();
-        let mut query_pos = agent.state().expect("Agent must have state").query_pos();
+    fn prefix_match_(&self, query: &[u8], state: &mut State, node_id: usize) -> bool {
+        let query_len = query.len();
+        let mut query_pos = state.query_pos();
 
         debug_assert!(query_pos < query_len, "Query position out of bounds");
         debug_assert!(node_id != 0, "Node ID must not be 0");
@@ -1833,22 +1661,15 @@ impl LoudsTrie {
             if node_id == cache_entry.child() {
                 use crate::base::INVALID_EXTRA;
                 if cache_entry.extra() != INVALID_EXTRA as usize {
-                    if !self.prefix_match(agent, cache_entry.link()) {
+                    if !self.prefix_match(query, state, cache_entry.link()) {
                         return false;
                     }
                     // Re-sync local query_pos after prefix_match may have modified agent state
-                    query_pos = agent.state().expect("Agent must have state").query_pos();
-                } else if cache_entry.label() == agent.query().as_bytes()[query_pos] {
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .key_buf_mut()
-                        .push(cache_entry.label());
+                    query_pos = state.query_pos();
+                } else if cache_entry.label() == query[query_pos] {
+                    state.key_buf_mut().push(cache_entry.label());
                     query_pos += 1;
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .set_query_pos(query_pos);
+                    state.set_query_pos(query_pos);
                 } else {
                     return false;
                 }
@@ -1859,22 +1680,15 @@ impl LoudsTrie {
                 }
             } else {
                 if self.link_flags.get(node_id) {
-                    if !self.prefix_match(agent, self.get_link_simple(node_id)) {
+                    if !self.prefix_match(query, state, self.get_link_simple(node_id)) {
                         return false;
                     }
                     // Re-sync local query_pos after prefix_match may have modified agent state
-                    query_pos = agent.state().expect("Agent must have state").query_pos();
-                } else if self.bases[node_id] == agent.query().as_bytes()[query_pos] {
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .key_buf_mut()
-                        .push(self.bases[node_id]);
+                    query_pos = state.query_pos();
+                } else if self.bases[node_id] == query[query_pos] {
+                    state.key_buf_mut().push(self.bases[node_id]);
                     query_pos += 1;
-                    agent
-                        .state_mut()
-                        .expect("Agent must have state")
-                        .set_query_pos(query_pos);
+                    state.set_query_pos(query_pos);
                 } else {
                     return false;
                 }
@@ -1886,11 +1700,73 @@ impl LoudsTrie {
             }
 
             if query_pos >= query_len {
-                self.restore_(agent, node_id);
+                self.restore_(state, node_id);
                 return true;
             }
         }
     }
+}
+
+/// Counts the leading bytes that two strings have in common.
+#[inline]
+fn common_length<'a>(
+    lhs: impl Iterator<Item = &'a u8>,
+    rhs: impl Iterator<Item = &'a u8>,
+) -> usize {
+    lhs.zip(rhs).take_while(|(l, r)| l == r).count()
+}
+
+/// Computes for each sorted key how many leading bytes it has in common with
+/// the key before it.
+///
+// Note: C++ has no such table. It compares the bytes of neighboring keys again
+// for every node, and nearly each comparison is a cache miss.
+fn common_lengths<T: Copy>(keys: &[T], common_length: impl Fn(&T, &T) -> usize) -> Vec<u32> {
+    let mut lengths = Vec::with_capacity(keys.len());
+    lengths.push(0);
+    lengths.extend(keys.windows(2).map(|w| common_length(&w[0], &w[1]) as u32));
+    lengths
+}
+
+/// Splits the keys of a node into one range per child, with the summed weight.
+///
+/// `key_pos()` of each resulting range is the length of the prefix that all of
+/// its keys have in common, or `u32::MAX` if there is only one key.
+fn split_range(
+    range: &Range,
+    common_lengths: &[u32],
+    weight_of: impl Fn(usize) -> f32,
+    w_ranges: &mut Vec<WeightedRange>,
+) {
+    w_ranges.clear();
+    let key_pos = range.key_pos() as u32;
+    let mut group_start = range.begin();
+    let mut weight = weight_of(group_start) as f64;
+    let mut group_length = u32::MAX;
+
+    let first = range.begin() + 1;
+    for (i, &length) in (first..).zip(&common_lengths[first..range.end()]) {
+        if length <= key_pos {
+            w_ranges.push(make_weighted_range(
+                group_start,
+                i,
+                group_length as usize,
+                weight as f32,
+            ));
+            group_start = i;
+            weight = 0.0;
+            group_length = u32::MAX;
+        } else {
+            group_length = group_length.min(length);
+        }
+        weight += weight_of(i) as f64;
+    }
+    w_ranges.push(make_weighted_range(
+        group_start,
+        range.end(),
+        group_length as usize,
+        weight as f32,
+    ));
 }
 
 #[cfg(test)]

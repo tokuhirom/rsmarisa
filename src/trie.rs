@@ -1035,4 +1035,21 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
     }
+
+    #[test]
+    fn test_predictive_search_tail_offset_before_query_pos() {
+        // Rust-specific: The TAIL offset may be smaller than the query position
+        let mut keyset = Keyset::new();
+        for key in ["abcx", "abcyzw"] {
+            keyset.push_back_str(key).unwrap();
+        }
+        let mut trie = Trie::new();
+        trie.build(&mut keyset, 1);
+
+        let mut agent = Agent::new();
+        agent.set_query_str("abcyz");
+        assert!(trie.predictive_search(&mut agent));
+        assert_eq!(agent.key().as_str(), "abcyzw");
+        assert!(!trie.predictive_search(&mut agent));
+    }
 }

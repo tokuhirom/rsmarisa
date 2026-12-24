@@ -5,8 +5,13 @@
 //! This module implements depth-based string sorting using a hybrid approach
 //! of quicksort and insertion sort, optimized for trie construction.
 
+use std::cmp::Ordering;
+
 /// Threshold for switching from quicksort to insertion sort.
 const INSERTION_SORT_THRESHOLD: usize = 16;
+
+/// Number of bytes kept in `Item::window`.
+const WINDOW: usize = 8;
 
 /// Trait for types that can be sorted by this algorithm.
 ///
@@ -17,26 +22,78 @@ pub trait Sortable {
 
     /// Returns the length of the sortable element.
     fn length(&self) -> usize;
+
+    /// Returns the `WINDOW` bytes from `depth` as a big-endian integer.
+    ///
+    /// Bytes past the end are 0.
+    fn window(&self, depth: usize) -> u64 {
+        (depth..depth + WINDOW).fold(0, |window, i| {
+            (window << 8) | u64::from(self.get(i).unwrap_or(0))
+        })
+    }
 }
 
-/// Gets the label (byte value) at the specified depth.
-///
-/// Returns -1 if depth >= length (end-of-string marker).
+/// Implements `Sortable::window()` for a string whose rest is `rest`.
 #[inline]
-fn get_label<T: Sortable>(unit: &T, depth: usize) -> i32 {
-    if depth < unit.length() {
-        unit.get(depth).unwrap() as i32
-    } else {
-        -1
+pub(crate) fn window_of(rest: &[u8]) -> u64 {
+    match rest.first_chunk::<WINDOW>() {
+        Some(chunk) => u64::from_be_bytes(*chunk),
+        None => {
+            let mut chunk = [0; WINDOW];
+            chunk[..rest.len()].copy_from_slice(rest);
+            u64::from_be_bytes(chunk)
+        }
+    }
+}
+
+/// Implements `Sortable::window()` for a string that is read from the end, and
+/// whose rest is `rest`.
+#[inline]
+pub(crate) fn reverse_window_of(rest: &[u8]) -> u64 {
+    match rest.last_chunk::<WINDOW>() {
+        Some(chunk) => u64::from_le_bytes(*chunk),
+        None => {
+            let mut chunk = [0; WINDOW];
+            chunk[WINDOW - rest.len()..].copy_from_slice(rest);
+            u64::from_le_bytes(chunk)
+        }
+    }
+}
+
+/// What the sort moves around in place of the elements themselves.
+///
+// Note: The C++ implementation sorts the elements directly and reads one byte
+// through their pointer for every comparison. The strings are scattered over
+// memory, so nearly each of these reads is a cache miss. Keeping the next few
+// bytes next to each other makes a pass over the elements sequential. The
+// comparisons, and so the resulting order, are the same as in C++.
+#[derive(Clone, Copy)]
+struct Item {
+    /// The bytes from the start of the current window.
+    window: u64,
+    /// Position of the element in the unsorted data.
+    index: u32,
+    /// Length of the element.
+    length: u32,
+}
+
+impl Item {
+    /// Gets the label (byte value) at `depth`, for a window starting at `base`.
+    ///
+    /// Returns -1 if depth >= length (end-of-string marker).
+    #[inline]
+    fn label(&self, depth: usize, base: usize) -> i32 {
+        debug_assert!((base..base + WINDOW).contains(&depth));
+        if depth < self.length as usize {
+            (self.window >> (8 * (WINDOW - 1 - (depth - base)))) as u8 as i32
+        } else {
+            -1
+        }
     }
 }
 
 /// Computes the median of three labels for pivot selection.
-fn median<T: Sortable>(a: &T, b: &T, c: &T, depth: usize) -> i32 {
-    let x = get_label(a, depth);
-    let y = get_label(b, depth);
-    let z = get_label(c, depth);
-
+fn median(x: i32, y: i32, z: i32) -> i32 {
     if x < y {
         if y < z {
             y
@@ -54,54 +111,46 @@ fn median<T: Sortable>(a: &T, b: &T, c: &T, depth: usize) -> i32 {
     }
 }
 
-/// Compares two sortable elements starting from the given depth.
-///
-/// Returns:
-/// - Negative if lhs < rhs
-/// - 0 if lhs == rhs
-/// - Positive if lhs > rhs
-fn compare<T: Sortable>(lhs: &T, rhs: &T, depth: usize) -> i32 {
-    let mut i = depth;
-    while i < lhs.length() {
-        if i == rhs.length() {
-            return 1;
-        }
-        let lhs_byte = lhs.get(i).unwrap();
-        let rhs_byte = rhs.get(i).unwrap();
-        if lhs_byte != rhs_byte {
-            return lhs_byte as i32 - rhs_byte as i32;
-        }
-        i += 1;
+/// Compares two items whose first `base` bytes are equal.
+#[inline]
+fn compare<T: Sortable>(data: &[T], lhs: &Item, rhs: &Item, base: usize) -> Ordering {
+    if lhs.window != rhs.window {
+        return lhs.window.cmp(&rhs.window);
     }
 
-    if lhs.length() == rhs.length() {
-        0
-    } else if lhs.length() < rhs.length() {
-        -1
-    } else {
-        1
+    let end = base + WINDOW;
+    if lhs.length as usize > end && rhs.length as usize > end {
+        let (lhs, rhs) = (&data[lhs.index as usize], &data[rhs.index as usize]);
+        for i in end..lhs.length().min(rhs.length()) {
+            match lhs.get(i).cmp(&rhs.get(i)) {
+                Ordering::Equal => {}
+                order => return order,
+            }
+        }
     }
+    // One is a prefix of the other
+    lhs.length.cmp(&rhs.length)
 }
 
 /// Insertion sort for small ranges.
 ///
-/// Returns the count of unique string prefixes up to the given depth.
-fn insertion_sort<T: Sortable>(data: &mut [T], depth: usize) -> usize {
-    if data.is_empty() {
+/// Returns the number of unique strings.
+fn insertion_sort<T: Sortable>(data: &[T], items: &mut [Item], base: usize) -> usize {
+    if items.is_empty() {
         return 0;
     }
 
     let mut count = 1;
-    for i in 1..data.len() {
-        let mut result = 0;
+    for i in 1..items.len() {
+        let mut result = Ordering::Equal;
         for j in (1..=i).rev() {
-            result = compare(&data[j - 1], &data[j], depth);
-            if result <= 0 {
+            result = compare(data, &items[j - 1], &items[j], base);
+            if result != Ordering::Greater {
                 break;
             }
-            data.swap(j - 1, j);
+            items.swap(j - 1, j);
         }
-        if result != 0 {
+        if result != Ordering::Equal {
             count += 1;
         }
     }
@@ -114,28 +163,46 @@ fn insertion_sort<T: Sortable>(data: &mut [T], depth: usize) -> usize {
 /// the depth parameter to compare strings character by character.
 ///
 /// Returns the count of unique string prefixes.
-fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
+///
+/// `base` is where the windows of `items` start, at most `depth`.
+fn sort_impl<T: Sortable>(
+    data: &[T],
+    items: &mut [Item],
+    mut depth: usize,
+    mut base: usize,
+) -> usize {
     let mut count = 0;
     let mut l = 0;
-    let mut r = data.len();
+    let mut r = items.len();
 
     while (r - l) > INSERTION_SORT_THRESHOLD {
+        if depth == base + WINDOW {
+            base = depth;
+            for item in &mut items[l..r] {
+                item.window = data[item.index as usize].window(base);
+            }
+        }
+
         let mut pl = l;
         let mut pr = r;
         let mut pivot_l = l;
         let mut pivot_r = r;
 
         // Select pivot using median-of-three
-        let pivot = median(&data[l], &data[l + (r - l) / 2], &data[r - 1], depth);
+        let pivot = median(
+            items[l].label(depth, base),
+            items[l + (r - l) / 2].label(depth, base),
+            items[r - 1].label(depth, base),
+        );
 
         loop {
             // Move pl forward past elements less than or equal to pivot
             while pl < pr {
-                let label = get_label(&data[pl], depth);
+                let label = items[pl].label(depth, base);
                 if label > pivot {
                     break;
                 } else if label == pivot {
-                    data.swap(pl, pivot_l);
+                    items.swap(pl, pivot_l);
                     pivot_l += 1;
                 }
                 pl += 1;
@@ -144,12 +211,12 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
             // Move pr backward past elements greater than or equal to pivot
             while pl < pr {
                 pr -= 1;
-                let label = get_label(&data[pr], depth);
+                let label = items[pr].label(depth, base);
                 if label < pivot {
                     break;
                 } else if label == pivot {
                     pivot_r -= 1;
-                    data.swap(pr, pivot_r);
+                    items.swap(pr, pivot_r);
                 }
             }
 
@@ -157,7 +224,7 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
                 break;
             }
 
-            data.swap(pl, pr);
+            items.swap(pl, pr);
             pl += 1;
         }
 
@@ -165,10 +232,10 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
         while pivot_l > l {
             pivot_l -= 1;
             pl -= 1;
-            data.swap(pivot_l, pl);
+            items.swap(pivot_l, pl);
         }
         while pivot_r < r {
-            data.swap(pivot_r, pr);
+            items.swap(pivot_r, pr);
             pivot_r += 1;
             pr += 1;
         }
@@ -182,7 +249,7 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
                 if pivot == -1 {
                     count += 1;
                 } else {
-                    count += sort_impl(&mut data[pl..pr], depth + 1);
+                    count += sort_impl(data, &mut items[pl..pr], depth + 1, base);
                 }
             }
 
@@ -191,14 +258,14 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
                 if pl - l == 1 {
                     count += 1;
                 } else if pl - l > 1 {
-                    count += sort_impl(&mut data[l..pl], depth);
+                    count += sort_impl(data, &mut items[l..pl], depth, base);
                 }
                 l = pr;
             } else {
                 if r - pr == 1 {
                     count += 1;
                 } else if r - pr > 1 {
-                    count += sort_impl(&mut data[pr..r], depth);
+                    count += sort_impl(data, &mut items[pr..r], depth, base);
                 }
                 r = pl;
             }
@@ -207,14 +274,14 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
             if pl - l == 1 {
                 count += 1;
             } else if pl - l > 1 {
-                count += sort_impl(&mut data[l..pl], depth);
+                count += sort_impl(data, &mut items[l..pl], depth, base);
             }
 
             // Recurse on right partition
             if r - pr == 1 {
                 count += 1;
             } else if r - pr > 1 {
-                count += sort_impl(&mut data[pr..r], depth);
+                count += sort_impl(data, &mut items[pr..r], depth, base);
             }
 
             // Continue with middle partition
@@ -236,7 +303,7 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
 
     // Use insertion sort for small ranges
     if r - l > 1 {
-        count += insertion_sort(&mut data[l..r], depth);
+        count += insertion_sort(data, &mut items[l..r], base);
     }
 
     count
@@ -255,8 +322,27 @@ fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
 /// # Returns
 ///
 /// The count of unique string prefixes
-pub fn sort<T: Sortable>(data: &mut [T]) -> usize {
-    sort_impl(data, 0)
+pub fn sort<T: Sortable + Clone>(data: &mut [T]) -> usize {
+    assert!(data.len() <= u32::MAX as usize, "Too many elements");
+
+    let mut items: Vec<Item> = data
+        .iter()
+        .enumerate()
+        .map(|(i, element)| Item {
+            window: element.window(0),
+            index: i as u32,
+            length: element.length() as u32,
+        })
+        .collect();
+    let count = sort_impl(data, &mut items, 0, 0);
+
+    let sorted: Vec<T> = items
+        .iter()
+        .map(|item| data[item.index as usize].clone())
+        .collect();
+    data.clone_from_slice(&sorted);
+
+    count
 }
 
 #[cfg(test)]
@@ -287,81 +373,111 @@ mod tests {
         }
     }
 
+    fn items(data: &[TestString], base: usize) -> Vec<Item> {
+        data.iter()
+            .enumerate()
+            .map(|(i, s)| Item {
+                window: s.window(base),
+                index: i as u32,
+                length: s.length() as u32,
+            })
+            .collect()
+    }
+
+    fn compare_str(lhs: &str, rhs: &str, base: usize) -> Ordering {
+        let data = [TestString::new(lhs), TestString::new(rhs)];
+        let items = items(&data, base);
+        compare(&data, &items[0], &items[1], base)
+    }
+
     #[test]
-    fn test_get_label() {
-        let s = TestString::new("hello");
-        assert_eq!(get_label(&s, 0), b'h' as i32);
-        assert_eq!(get_label(&s, 4), b'o' as i32);
-        assert_eq!(get_label(&s, 5), -1);
-        assert_eq!(get_label(&s, 10), -1);
+    fn test_label() {
+        let data = [TestString::new("hello, world")];
+        let item = items(&data, 0)[0];
+        assert_eq!(item.label(0, 0), b'h' as i32);
+        assert_eq!(item.label(4, 0), b'o' as i32);
+
+        let item = items(&data, 8)[0];
+        assert_eq!(item.label(8, 8), b'o' as i32);
+        assert_eq!(item.label(11, 8), b'd' as i32);
+        assert_eq!(item.label(12, 8), -1);
+    }
+
+    #[test]
+    fn test_window_of() {
+        // Rust-specific: The fast paths must agree with Sortable::window()
+        let bytes: Vec<u8> = (1..=20).collect();
+        for length in 0..=bytes.len() {
+            let forward = TestString {
+                data: bytes[..length].to_vec(),
+            };
+            let mut reverse = forward.clone();
+            reverse.data.reverse();
+            for depth in 0..=length {
+                assert_eq!(
+                    window_of(&bytes[depth..length]),
+                    forward.window(depth),
+                    "length {length}, depth {depth}"
+                );
+                assert_eq!(
+                    reverse_window_of(&bytes[..length - depth]),
+                    reverse.window(depth),
+                    "length {length}, depth {depth}"
+                );
+            }
+        }
     }
 
     #[test]
     fn test_median() {
-        let a = TestString::new("apple");
-        let b = TestString::new("banana");
-        let c = TestString::new("cherry");
-
-        // First chars: 'a', 'b', 'c' -> median is 'b'
-        assert_eq!(median(&a, &b, &c, 0), b'b' as i32);
+        for (x, y, z) in [(1, 2, 3), (1, 3, 2), (2, 1, 3), (2, 3, 1), (3, 1, 2)] {
+            assert_eq!(median(x, y, z), 2);
+        }
+        assert_eq!(median(3, 2, 1), 2);
+        assert_eq!(median(-1, -1, 5), -1);
     }
 
     #[test]
     fn test_compare() {
-        let a = TestString::new("apple");
-        let b = TestString::new("banana");
-        let c = TestString::new("apple");
-
-        assert!(compare(&a, &b, 0) < 0); // apple < banana
-        assert!(compare(&b, &a, 0) > 0); // banana > apple
-        assert_eq!(compare(&a, &c, 0), 0); // apple == apple
+        assert_eq!(compare_str("apple", "banana", 0), Ordering::Less);
+        assert_eq!(compare_str("banana", "apple", 0), Ordering::Greater);
+        assert_eq!(compare_str("apple", "apple", 0), Ordering::Equal);
     }
 
     #[test]
-    fn test_compare_with_depth() {
-        let a = TestString::new("apple");
-        let b = TestString::new("apply");
-        let c = TestString::new("application");
-
-        // Comparing from start: "apple" < "apply" because 'e' < 'y'
-        assert!(compare(&a, &b, 0) < 0);
-
-        // Comparing from index 4: 'e' < 'y'
-        assert!(compare(&a, &b, 4) < 0);
-
-        // Comparing "apple" vs "application" from index 3: "le" < "lication"
-        assert!(compare(&a, &c, 3) < 0);
+    fn test_compare_with_base() {
+        // Differences inside and after the window
+        assert_eq!(compare_str("12345678a", "12345678b", 8), Ordering::Less);
+        assert_eq!(compare_str("12345678a", "12345678b", 0), Ordering::Less);
+        assert_eq!(compare_str("12345678b", "12345678a", 0), Ordering::Greater);
+        assert_eq!(compare_str("123456789", "123456789", 0), Ordering::Equal);
     }
 
     #[test]
     fn test_compare_prefix() {
-        let a = TestString::new("app");
-        let b = TestString::new("apple");
-
-        assert!(compare(&a, &b, 0) < 0); // Shorter is less
-        assert!(compare(&b, &a, 0) > 0); // Longer is greater
+        assert_eq!(compare_str("app", "apple", 0), Ordering::Less); // Shorter is less
+        assert_eq!(compare_str("apple", "app", 0), Ordering::Greater); // Longer is greater
+        assert_eq!(compare_str("12345678", "123456789", 0), Ordering::Less);
+        // NUL bytes look like the padding after the end
+        assert_eq!(compare_str("a", "a\0", 0), Ordering::Less);
+        assert_eq!(compare_str("a\0\0", "a\0", 0), Ordering::Greater);
     }
 
     #[test]
     fn test_insertion_sort_simple() {
-        let mut data = vec![
-            TestString::new("cherry"),
-            TestString::new("apple"),
-            TestString::new("banana"),
-        ];
+        let data = ["cherry", "apple", "banana", "apple"].map(TestString::new);
+        let mut items = items(&data, 0);
 
-        insertion_sort(&mut data, 0);
+        assert_eq!(insertion_sort(&data, &mut items, 0), 3);
 
-        assert_eq!(data[0].data, b"apple");
-        assert_eq!(data[1].data, b"banana");
-        assert_eq!(data[2].data, b"cherry");
+        let order: Vec<u32> = items.iter().map(|item| item.index).collect();
+        assert_eq!(order, [1, 3, 2, 0]);
     }
 
     #[test]
     fn test_insertion_sort_empty() {
-        let mut data: Vec<TestString> = vec![];
-        let count = insertion_sort(&mut data, 0);
-        assert_eq!(count, 0);
+        let data: [TestString; 0] = [];
+        assert_eq!(insertion_sort(&data, &mut [], 0), 0);
     }
 
     #[test]
@@ -514,5 +630,25 @@ mod tests {
         assert!(data.windows(2).all(|w| w[0].data <= w[1].data));
         data.dedup();
         assert_eq!(count, data.len());
+    }
+
+    #[test]
+    fn test_sort_long_common_prefixes() {
+        // Rust-specific: Partitions that are split several windows deep, with
+        // duplicates, prefixes of each other and NUL bytes
+        let mut data = Vec::new();
+        for i in 0..4000usize {
+            let mut string = vec![b'x'; i * 31 % 40];
+            string.extend((0..i % 5).map(|j| (i >> (2 * j)) as u8 % 3));
+            data.push(TestString { data: string });
+        }
+        let mut expected: Vec<Vec<u8>> = data.iter().map(|s| s.data.clone()).collect();
+        expected.sort();
+
+        let count = sort(&mut data);
+
+        assert!(data.iter().map(|s| &s.data).eq(expected.iter()));
+        expected.dedup();
+        assert_eq!(count, expected.len());
     }
 }

@@ -135,6 +135,24 @@ impl RankIndex {
     pub fn rel7(&self) -> usize {
         ((self.rel_hi >> 18) & 0x1FF) as usize
     }
+
+    /// Gets the relative rank at the start of unit `i` (0-7) of the block.
+    ///
+    /// Equivalent to `rel1()`-`rel7()`, and 0 for `i == 0`.
+    ///
+    // Note: The C++ implementation picks the field with a `switch`. The position
+    // is close to random in a search, so the jump is mispredicted most of the
+    // time. Computing the shift instead avoids that.
+    #[inline]
+    pub fn rel(&self, i: usize) -> usize {
+        // Bit offset and mask of each field in `rel_hi:rel_lo`
+        const SHIFTS: [u8; 8] = [0, 0, 7, 15, 23, 32, 41, 50];
+        const MASKS: [u16; 8] = [0, 0x7F, 0xFF, 0xFF, 0x1FF, 0x1FF, 0x1FF, 0x1FF];
+
+        let rels = (self.rel_lo as u64) | ((self.rel_hi as u64) << 32);
+        let i = i % 8;
+        (rels >> SHIFTS[i]) as usize & MASKS[i] as usize
+    }
 }
 
 #[cfg(test)]
@@ -195,5 +213,22 @@ mod tests {
         assert_eq!(rank.rel5(), 50);
         assert_eq!(rank.rel6(), 60);
         assert_eq!(rank.rel7(), 70);
+    }
+
+    #[test]
+    fn test_rank_index_rel() {
+        // Rust-specific: rel(i) must agree with the individual accessors
+        let mut rank = RankIndex::new();
+        rank.set_abs(1000);
+        rank.set_rel1(64);
+        rank.set_rel2(127);
+        rank.set_rel3(192);
+        rank.set_rel4(255);
+        rank.set_rel5(320);
+        rank.set_rel6(383);
+        rank.set_rel7(448);
+
+        let rels: Vec<usize> = (0..8).map(|i| rank.rel(i)).collect();
+        assert_eq!(rels, [0, 64, 127, 192, 255, 320, 383, 448]);
     }
 }
