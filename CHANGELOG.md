@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.0.0](https://github.com/tokuhirom/rsmarisa/compare/v0.4.5...v1.0.0) - 2026-12-24
+
+- fix: make large dictionaries byte-identical to C++ marisa-trie by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/38
+- perf: speed up building and searching by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/39
+- docs: update README for 1.0 by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/41
+- feat!: replace raw pointers with borrows in Agent, Key and Keyset by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/42
+
 ## [v0.4.5](https://github.com/tokuhirom/rsmarisa/compare/v0.4.4...v0.4.5) - 2026-12-24
 
 - fix: return an error for truncated or inconsistent dictionary files by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/35
