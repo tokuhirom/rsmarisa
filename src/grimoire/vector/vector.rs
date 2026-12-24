@@ -7,6 +7,23 @@
 
 use crate::grimoire::io::{Mapper, Reader, Writer};
 
+/// How many bytes `Vector::read()` allocates at a time.
+const READ_CHUNK_BYTES: usize = 1 << 20;
+
+/// Converts the byte size stored in a file into a number of elements.
+///
+/// As in the C++ implementation, the size must be a multiple of the element size.
+fn element_count(total_size: u64, elem_size: usize) -> std::io::Result<usize> {
+    let total_size = usize::try_from(total_size).ok();
+    match total_size {
+        Some(size) if size % elem_size == 0 => Ok(size / elem_size),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid vector size",
+        )),
+    }
+}
+
 /// Generic vector for internal use with serialization support.
 ///
 /// This vector is similar to std::Vec but with additional features
@@ -251,7 +268,7 @@ impl<T: Copy> Vector<T> {
             return Ok(()); // Zero-sized types
         }
 
-        let num_elements = (total_size as usize) / elem_size;
+        let num_elements = element_count(total_size, elem_size)?;
 
         // Point into the mapped memory instead of copying it
         let bytes = mapper.map_bytes(num_elements * elem_size)?;
@@ -299,18 +316,23 @@ impl<T: Copy> Vector<T> {
             return Ok(()); // Zero-sized types
         }
 
-        let size = (total_size as usize) / elem_size;
+        let size = element_count(total_size, elem_size)?;
 
-        // Allocate and read elements
-        let mut data: Vec<T> = Vec::with_capacity(size);
-        #[allow(clippy::uninit_vec)]
-        unsafe {
-            data.set_len(size);
+        // Note: Original C++ allocates `total_size` bytes up front. The header may
+        // not match the data that follows, so grow the buffer as data arrives.
+        let chunk = (READ_CHUNK_BYTES / elem_size).max(1);
+        let mut data: Vec<T> = Vec::new();
+        while data.len() < size {
+            let start = data.len();
+            let n = chunk.min(size - start);
+            data.reserve(n);
+            #[allow(clippy::uninit_vec)]
+            unsafe {
+                data.set_len(start + n);
+            }
+            reader.read_slice(&mut data[start..])?;
         }
-
-        if size > 0 {
-            reader.read_slice(&mut data[..])?;
-        }
+        data.shrink_to_fit();
         self.data = Storage::Owned(data);
 
         // Skip alignment padding
@@ -481,6 +503,54 @@ mod tests {
 
         assert_eq!(vec2.size(), 0);
         assert!(vec2.empty());
+    }
+
+    #[test]
+    fn test_vector_size_larger_than_data() {
+        // Rust-specific: A size that the data can't satisfy is an error, not a huge allocation
+        use crate::grimoire::io::{Mapper, Reader};
+
+        let mut data = (1u64 << 60).to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 16]);
+
+        let mut vec: Vector<u32> = Vector::new();
+        assert!(vec.read(&mut Reader::from_bytes(&data)).is_err());
+
+        let data: &'static [u8] = Box::leak(data.into_boxed_slice());
+        let mut vec: Vector<u32> = Vector::new();
+        assert!(vec.map(&mut Mapper::open_memory(data)).is_err());
+    }
+
+    #[test]
+    fn test_vector_size_not_multiple_of_element() {
+        // Rust-specific: The size must be a multiple of the element size
+        use crate::grimoire::io::Reader;
+
+        let mut data = 6u64.to_le_bytes().to_vec();
+        data.extend_from_slice(&[0; 8]);
+        let mut vec: Vector<u32> = Vector::new();
+        let err = vec.read(&mut Reader::from_bytes(&data)).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_vector_read_multiple_chunks() {
+        // Rust-specific: Vectors larger than one read chunk round-trip
+        use crate::grimoire::io::{Reader, Writer};
+
+        let n = READ_CHUNK_BYTES / 4 * 2 + 3;
+        let mut vec = Vector::new();
+        for i in 0..n {
+            vec.push_back(i as u32);
+        }
+        let mut writer = Writer::from_vec(Vec::new());
+        vec.write(&mut writer).unwrap();
+        let data = writer.into_inner().unwrap();
+
+        let mut vec2: Vector<u32> = Vector::new();
+        vec2.read(&mut Reader::from_bytes(&data)).unwrap();
+        assert_eq!(vec2.size(), n);
+        assert!((0..n).all(|i| vec2[i] == i as u32));
     }
 
     #[test]

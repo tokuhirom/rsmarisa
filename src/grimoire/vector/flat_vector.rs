@@ -173,6 +173,15 @@ impl FlatVector {
 
         // Map size
         let temp_size: u64 = mapper.map_value()?;
+        // The values must fit in the units
+        if temp_size.saturating_mul(self.value_size as u64)
+            > self.units.size() as u64 * WORD_SIZE as u64
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "size exceeds units",
+            ));
+        }
         self.size = temp_size as usize;
 
         Ok(())
@@ -213,6 +222,15 @@ impl FlatVector {
 
         // Read size
         let temp_size: u64 = reader.read()?;
+        // The values must fit in the units
+        if temp_size.saturating_mul(self.value_size as u64)
+            > self.units.size() as u64 * WORD_SIZE as u64
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "size exceeds units",
+            ));
+        }
         self.size = temp_size as usize;
 
         Ok(())
@@ -589,6 +607,28 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_flat_vector_size_exceeds_units() {
+        // Rust-specific: The stored size must fit in the stored units
+        use crate::grimoire::io::{Reader, Writer};
+
+        let mut values = Vector::new();
+        values.push_back(5u32);
+        let mut vec = FlatVector::new();
+        vec.build(&values);
+        let mut writer = Writer::from_vec(Vec::new());
+        vec.write(&mut writer).unwrap();
+        let mut data = writer.into_inner().unwrap();
+
+        // The last field is the number of values (u64)
+        let pos = data.len() - 8;
+        data[pos..].copy_from_slice(&1000u64.to_le_bytes());
+        let err = FlatVector::new()
+            .read(&mut Reader::from_bytes(&data))
+            .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 }

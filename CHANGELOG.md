@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- Return an error instead of aborting when a dictionary file is truncated or its sizes don't match its contents
+
 ## [v0.4.4](https://github.com/tokuhirom/rsmarisa/compare/v0.4.3...v0.4.4) - 2026-12-22
 
 - perf: make Trie::mmap() reference the mapped file instead of copying it by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/33

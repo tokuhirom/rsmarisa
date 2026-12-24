@@ -185,6 +185,12 @@ impl BitVector {
 
         // Map size
         let temp_size: u32 = mapper.map_value()?;
+        if temp_size as u64 > self.units.size() as u64 * WORD_SIZE as u64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "size exceeds units",
+            ));
+        }
         self.size = temp_size as usize;
 
         // Map num_1s and validate
@@ -228,6 +234,12 @@ impl BitVector {
 
         // Read size
         let temp_size: u32 = reader.read()?;
+        if temp_size as u64 > self.units.size() as u64 * WORD_SIZE as u64 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "size exceeds units",
+            ));
+        }
         self.size = temp_size as usize;
 
         // Read num_1s and validate
@@ -1090,6 +1102,25 @@ mod tests {
 
         assert!(result.is_err());
         let err = result.unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn test_bit_vector_size_exceeds_units() {
+        // Rust-specific: The stored size must fit in the stored units
+        use crate::grimoire::io::{Reader, Writer};
+
+        let mut bv = BitVector::new();
+        bv.push_back(true);
+        let mut writer = Writer::from_vec(Vec::new());
+        bv.write(&mut writer).unwrap();
+        let mut data = writer.into_inner().unwrap();
+
+        // u64 byte size, one u64 unit, then the number of bits (u32)
+        data[16..20].copy_from_slice(&1000u32.to_le_bytes());
+        let err = BitVector::new()
+            .read(&mut Reader::from_bytes(&data))
+            .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 }
