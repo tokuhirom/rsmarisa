@@ -217,11 +217,8 @@ impl Tail {
             last = current;
         }
 
-        // Build end_flags if in binary mode
-        if mode == TailMode::BinaryTail {
-            self.end_flags.build(false, false);
-        }
-
+        // Note: As in the C++ implementation, end_flags is only read bit by bit,
+        // so no rank index is built (it would also end up in the file).
         self.buf.shrink();
         offsets.swap(&mut temp_offsets);
     }

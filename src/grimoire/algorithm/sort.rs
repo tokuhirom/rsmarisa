@@ -114,7 +114,7 @@ fn insertion_sort<T: Sortable>(data: &mut [T], depth: usize) -> usize {
 /// the depth parameter to compare strings character by character.
 ///
 /// Returns the count of unique string prefixes.
-fn sort_impl<T: Sortable>(data: &mut [T], depth: usize) -> usize {
+fn sort_impl<T: Sortable>(data: &mut [T], mut depth: usize) -> usize {
     let mut count = 0;
     let mut l = 0;
     let mut r = data.len();
@@ -227,10 +227,8 @@ fn sort_impl<T: Sortable>(data: &mut [T], depth: usize) -> usize {
                     l = r;
                     count += 1;
                 } else {
-                    // Continue loop with increased depth
-                    let mid_count = sort_impl(&mut data[l..r], depth + 1);
-                    count += mid_count;
-                    break;
+                    // Keep sorting the middle partition in this loop
+                    depth += 1;
                 }
             }
         }
@@ -502,5 +500,19 @@ mod tests {
 
         // Should return count of unique prefixes
         assert!(count > 0);
+    }
+
+    #[test]
+    fn test_sort_count_matches_unique_keys() {
+        // Rust-specific: The count decides the cache size, so counting a
+        // partition twice makes the output differ from C++ marisa-trie.
+        let mut data: Vec<TestString> = (0..3000)
+            .map(|i| TestString::new(&format!("key{:04}", i * 7 % 2000)))
+            .collect();
+        let count = sort(&mut data);
+
+        assert!(data.windows(2).all(|w| w[0].data <= w[1].data));
+        data.dedup();
+        assert_eq!(count, data.len());
     }
 }
