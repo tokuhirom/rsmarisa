@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Build the same cache size as C++ marisa-trie; dictionaries with many keys got a cache up to twice as large
+- Do not write an unused rank index for binary TAIL, matching C++ marisa-trie
 - Return an error instead of aborting when a dictionary file is truncated or its sizes don't match its contents
 
 ## [v0.4.4](https://github.com/tokuhirom/rsmarisa/compare/v0.4.3...v0.4.4) - 2026-12-22

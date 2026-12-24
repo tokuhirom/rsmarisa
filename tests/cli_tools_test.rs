@@ -324,3 +324,36 @@ fn test_rsmarisa_reverse_lookup_compatibility() {
         "Reverse lookup results differ between Rust and C++ implementations"
     );
 }
+
+#[test]
+fn test_rsmarisa_build_large_dictionary_compatibility() {
+    // Rust-specific: The cache grows with the number of keys, so byte-for-byte
+    // compatibility also has to be checked with more than a handful of keys.
+    let dir = tempfile::tempdir().unwrap();
+    let keys_file = dir.path().join("keys.txt");
+    let keys: String = (0..20000u32)
+        .map(|i| format!("{:x}/{}\n", i.wrapping_mul(2654435761), i % 700))
+        .collect();
+    std::fs::write(&keys_file, keys).unwrap();
+
+    let build = |command: &str, tail_mode: &str, name: &str| {
+        let output = dir.path().join(name);
+        let status = Command::new(command)
+            .arg(tail_mode)
+            .arg("-o")
+            .arg(&output)
+            .arg(&keys_file)
+            .status()
+            .unwrap_or_else(|e| panic!("{command}: {e}"));
+        assert!(status.success());
+        std::fs::read(output).unwrap()
+    };
+
+    for tail_mode in ["--text-tail", "--binary-tail"] {
+        assert!(
+            build("target/release/rsmarisa-build", tail_mode, "rust.marisa")
+                == build("marisa-build", tail_mode, "cpp.marisa"),
+            "Dictionaries built by Rust and C++ differ with {tail_mode}"
+        );
+    }
+}
