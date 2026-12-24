@@ -7,172 +7,117 @@
 
 use std::fmt;
 
-/// Union type to hold either an ID or a weight.
-#[derive(Clone, Copy)]
-union KeyUnion {
-    /// Key ID for indexed access.
-    id: u32,
-    /// Weight for weighted keys.
-    weight: f32,
-}
-
-impl Default for KeyUnion {
-    fn default() -> Self {
-        KeyUnion { id: 0 }
-    }
-}
-
 /// Key represents a dictionary key with its string and metadata.
 ///
 /// A key contains:
-/// - A string (ptr + length)
-/// - Either an ID or a weight (union)
-#[derive(Clone)]
-pub struct Key {
-    /// Pointer to key string data (borrowed).
-    ptr: Option<*const u8>,
-    /// Length of key string.
-    length: u32,
-    /// Union holding either ID or weight.
-    union: KeyUnion,
+/// - A string, borrowed for `'a`
+/// - Either an ID or a weight, sharing the same storage
+///
+/// Note: Original C++ stores a raw pointer and leaves its lifetime to the
+/// caller. The Rust version borrows the string, so the compiler rejects a key
+/// that outlives its data.
+#[derive(Clone, Copy, Default)]
+pub struct Key<'a> {
+    /// Key string data.
+    bytes: &'a [u8],
+    /// ID, or the bits of the weight (a union in the original C++).
+    id_or_weight: u32,
 }
 
-// Manual Debug implementation since raw pointers don't implement Debug
-impl fmt::Debug for Key {
+impl fmt::Debug for Key<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Key")
-            .field("ptr", &self.ptr.map(|_| "..."))
-            .field("length", &self.length)
-            .field("id_or_weight", &unsafe { self.union.id })
+            .field("bytes", &self.bytes)
+            .field("id_or_weight", &self.id_or_weight)
             .finish()
     }
 }
 
-impl Default for Key {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Key {
+impl<'a> Key<'a> {
     /// Creates a new empty key.
     pub fn new() -> Self {
-        Key {
-            ptr: None,
-            length: 0,
-            union: KeyUnion::default(),
-        }
+        Self::default()
     }
 
-    /// Returns the character at the specified index.
+    /// Returns the byte at the specified index.
     ///
     /// # Panics
     ///
     /// Panics if index is out of bounds.
     pub fn get(&self, i: usize) -> u8 {
-        assert!((i as u32) < self.length, "Index out of bounds");
-        if let Some(ptr) = self.ptr {
-            unsafe { *ptr.add(i) }
-        } else {
-            panic!("Key has no string data");
-        }
+        assert!(i < self.bytes.len(), "Index out of bounds");
+        self.bytes[i]
     }
 
-    /// Sets the key from a string slice.
-    pub fn set_str(&mut self, s: &str) {
-        assert!(s.len() <= u32::MAX as usize, "String too long");
-        self.ptr = Some(s.as_ptr());
-        self.length = s.len() as u32;
+    /// Sets the key string from a string slice.
+    pub fn set_str(&mut self, s: &'a str) {
+        self.set_bytes(s.as_bytes());
     }
 
-    /// Sets the key from a byte slice.
-    pub fn set_bytes(&mut self, bytes: &[u8]) {
-        assert!(bytes.len() <= u32::MAX as usize, "Bytes too long");
-        if bytes.is_empty() {
-            self.ptr = None;
-            self.length = 0;
-        } else {
-            self.ptr = Some(bytes.as_ptr());
-            self.length = bytes.len() as u32;
-        }
-    }
-
-    /// Sets the key ID.
-    pub fn set_id(&mut self, id: usize) {
-        assert!(id <= u32::MAX as usize, "ID too large");
-        self.union = KeyUnion { id: id as u32 };
-    }
-
-    /// Sets the key weight.
-    pub fn set_weight(&mut self, weight: f32) {
-        self.union = KeyUnion { weight };
-    }
-
-    /// Returns the key as a byte slice.
-    ///
-    /// Returns an empty slice if no string is set.
-    pub fn as_bytes(&self) -> &[u8] {
-        if let Some(ptr) = self.ptr {
-            unsafe { std::slice::from_raw_parts(ptr, self.length as usize) }
-        } else {
-            &[]
-        }
-    }
-
-    /// Returns the key string as a str reference.
+    /// Sets the key string from a byte slice.
     ///
     /// # Panics
     ///
-    /// Panics if the key contains invalid UTF-8.
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(self.as_bytes()).expect("Invalid UTF-8 in key")
+    /// Panics if the slice is longer than `u32::MAX`.
+    pub fn set_bytes(&mut self, bytes: &'a [u8]) {
+        assert!(bytes.len() <= u32::MAX as usize, "Bytes too long");
+        self.bytes = bytes;
     }
 
-    /// Returns a pointer to the key data.
-    pub fn ptr(&self) -> Option<*const u8> {
-        self.ptr
+    /// Sets the key ID. This overwrites the weight.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the ID is larger than `u32::MAX`.
+    pub fn set_id(&mut self, id: usize) {
+        assert!(id <= u32::MAX as usize, "ID too large");
+        self.id_or_weight = id as u32;
+    }
+
+    /// Sets the key weight. This overwrites the ID.
+    pub fn set_weight(&mut self, weight: f32) {
+        self.id_or_weight = weight.to_bits();
+    }
+
+    /// Returns the key string as bytes.
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// Returns the key string as a string slice.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the bytes are not valid UTF-8.
+    pub fn as_str(&self) -> &'a str {
+        std::str::from_utf8(self.bytes).expect("Invalid UTF-8 in key")
     }
 
     /// Returns the length of the key string.
     pub fn length(&self) -> usize {
-        self.length as usize
+        self.bytes.len()
     }
 
     /// Returns the key ID.
-    ///
-    /// # Safety
-    ///
-    /// This accesses the union as an ID. The caller must ensure
-    /// that set_id() was called more recently than set_weight().
     pub fn id(&self) -> usize {
-        unsafe { self.union.id as usize }
+        self.id_or_weight as usize
     }
 
     /// Returns the key weight.
-    ///
-    /// # Safety
-    ///
-    /// This accesses the union as a weight. The caller must ensure
-    /// that set_weight() was called more recently than set_id().
     pub fn weight(&self) -> f32 {
-        unsafe { self.union.weight }
+        f32::from_bits(self.id_or_weight)
     }
 
-    /// Clears the key to empty state.
+    /// Clears the key.
     pub fn clear(&mut self) {
         *self = Key::new();
     }
 
     /// Swaps with another key.
-    pub fn swap(&mut self, other: &mut Key) {
+    pub fn swap(&mut self, other: &mut Self) {
         std::mem::swap(self, other);
     }
 }
-
-// Safety: Key only holds a pointer that must remain valid for its lifetime.
-// The user is responsible for ensuring the borrowed data outlives the Key.
-unsafe impl Send for Key {}
-unsafe impl Sync for Key {}
 
 #[cfg(test)]
 mod tests {

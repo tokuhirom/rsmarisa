@@ -4,212 +4,155 @@
 //! - include/marisa/agent.h
 //! - lib/marisa/agent.cc
 
-use crate::grimoire::trie::state::{State, StatusCode};
+use crate::grimoire::trie::state::State;
 use crate::key::Key;
 use crate::query::Query;
 use std::io;
 
-/// Agent encapsulates query, key, and state for trie operations.
+/// Where the string of the result key is stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum KeySource {
+    /// No result.
+    #[default]
+    Empty,
+    /// The first `n` bytes of the query.
+    QueryPrefix(usize),
+    /// The key buffer in the state.
+    StateBuf,
+}
+
+/// Agent holds a query, the search state, and the result key.
 ///
-/// An agent is used for:
-/// - Lookup operations (query → key with ID)
-/// - Reverse lookup (query with ID → key with string)
-/// - Common prefix search
-/// - Predictive search
+/// An agent can be reused for any number of searches.
+///
+/// Note: Original C++ keeps raw pointers to the caller's query string and to
+/// its own buffers. The Rust version copies the query into a buffer that is
+/// reused between searches, and [`Agent::key()`] borrows from the agent, so no
+/// pointer can dangle.
+#[derive(Clone, Default)]
 pub struct Agent {
-    /// Query for search operations.
-    query: Query,
-    /// Key result from operations.
-    key: Key,
-    /// Optional state for complex searches.
+    /// Query string.
+    query: Vec<u8>,
+    /// Query ID for reverse lookup.
+    query_id: usize,
+    /// Where the result key string is stored.
+    key_source: KeySource,
+    /// ID of the result key.
+    key_id: usize,
+    /// Internal state for search operations.
     state: Option<Box<State>>,
 }
 
-impl Default for Agent {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Clone for Agent {
-    fn clone(&self) -> Self {
-        let mut cloned = Agent {
-            query: self.query.clone(),
-            key: self.key.clone(),
-            state: self.state.as_ref().map(|s| Box::new((**s).clone())),
-        };
-
-        // Update agent after copying state
-        let should_update = cloned.state.is_some();
-        if should_update {
-            if let Some(ref state) = cloned.state {
-                let status = state.status_code();
-                match status {
-                    StatusCode::ReadyToPredictiveSearch | StatusCode::EndOfPredictiveSearch => {
-                        // Key points into state buffer - repoint after copy
-                        let key_buf = state.key_buf();
-                        cloned.key.set_bytes(key_buf);
-                    }
-                    _ => {
-                        // Key is null or points to query - no update needed
-                    }
-                }
-            }
-        }
-
-        cloned
-    }
-}
-
 impl Agent {
-    /// Creates a new empty agent.
+    /// Creates a new agent.
     pub fn new() -> Self {
-        Agent {
-            query: Query::new(),
-            key: Key::new(),
-            state: None,
-        }
+        Self::default()
     }
 
-    /// Returns a reference to the query.
-    pub fn query(&self) -> &Query {
-        &self.query
+    /// Returns the query.
+    pub fn query(&self) -> Query<'_> {
+        let mut query = Query::new();
+        query.set_bytes(&self.query);
+        query.set_id(self.query_id);
+        query
     }
 
-    /// Returns a mutable reference to the query.
-    pub fn query_mut(&mut self) -> &mut Query {
-        &mut self.query
+    /// Returns the key found by the last successful search.
+    ///
+    /// Setting a new query string invalidates the key, and then its string is
+    /// empty.
+    #[inline]
+    pub fn key(&self) -> Key<'_> {
+        let mut key = Key::new();
+        key.set_bytes(match self.key_source {
+            KeySource::Empty => &[],
+            KeySource::QueryPrefix(length) => &self.query[..length],
+            KeySource::StateBuf => self.state.as_ref().map_or(&[], |state| state.key_buf()),
+        });
+        key.set_id(self.key_id);
+        key
     }
 
-    /// Returns a reference to the key.
-    pub fn key(&self) -> &Key {
-        &self.key
-    }
-
-    /// Returns a mutable reference to the key.
-    pub fn key_mut(&mut self) -> &mut Key {
-        &mut self.key
-    }
-
-    /// Sets the query from a string slice.
+    /// Sets the query to a string.
+    ///
+    /// The string is copied into the agent. This resets the search state.
     pub fn set_query_str(&mut self, s: &str) {
-        if let Some(ref mut state) = self.state {
-            state.reset();
-        }
-        self.query.set_str(s);
+        self.set_query_bytes(s.as_bytes());
     }
 
-    /// Sets the query from a byte slice.
+    /// Sets the query to a byte slice.
+    ///
+    /// The bytes are copied into the agent. This resets the search state.
     pub fn set_query_bytes(&mut self, bytes: &[u8]) {
         if let Some(ref mut state) = self.state {
             state.reset();
         }
-        self.query.set_bytes(bytes);
+        self.key_source = KeySource::Empty;
+        self.query.clear();
+        self.query.extend_from_slice(bytes);
     }
 
-    /// Sets the query from a key ID for reverse lookup.
+    /// Sets the query to a key ID for reverse lookup.
+    ///
+    /// This resets the search state.
     pub fn set_query_id(&mut self, key_id: usize) {
         if let Some(ref mut state) = self.state {
             state.reset();
         }
-        self.query.set_id(key_id);
-    }
-
-    /// Returns a reference to the state if it exists.
-    pub fn state(&self) -> Option<&State> {
-        self.state.as_deref()
+        self.query_id = key_id;
     }
 
     /// Returns a mutable reference to the state if it exists.
-    pub fn state_mut(&mut self) -> Option<&mut State> {
+    pub(crate) fn state_mut(&mut self) -> Option<&mut State> {
         self.state.as_deref_mut()
     }
 
-    /// Returns the query bytes alongside a mutable reference to the state.
-    ///
-    /// This is a borrow-splitting helper for inner loops in tail/trie matching
-    /// that need to read query bytes while updating the state — calling
-    /// `agent.query()` and `agent.state_mut()` separately would force callers
-    /// to clone the query into a temporary `Vec` to satisfy the borrow checker.
+    /// Returns the query bytes together with a mutable reference to the state.
     ///
     /// # Panics
     ///
-    /// Panics if the agent has no state initialized.
+    /// Panics if the state has not been initialized.
     #[inline]
-    pub fn query_bytes_and_state_mut(&mut self) -> (&[u8], &mut State) {
+    pub(crate) fn query_bytes_and_state_mut(&mut self) -> (&[u8], &mut State) {
         // Borrow each field directly so the compiler treats them as disjoint.
-        let bytes = self.query.as_bytes();
         let state = self
             .state
             .as_deref_mut()
             .expect("Agent must have state initialized");
-        (bytes, state)
+        (&self.query, state)
     }
 
-    /// Sets the key from a string slice.
-    pub fn set_key_str(&mut self, s: &str) {
-        self.key.set_str(s);
+    /// Sets the result key ID.
+    pub(crate) fn set_key_id(&mut self, id: usize) {
+        self.key_id = id;
     }
 
-    /// Sets the key from a byte slice.
-    pub fn set_key_bytes(&mut self, bytes: &[u8]) {
-        self.key.set_bytes(bytes);
+    /// Makes the state's key buffer the result key string.
+    pub(crate) fn set_key_from_state_buf(&mut self) {
+        self.key_source = KeySource::StateBuf;
     }
 
-    /// Sets the key ID.
-    pub fn set_key_id(&mut self, id: usize) {
-        self.key.set_id(id);
+    /// Makes the whole query the result key string.
+    pub(crate) fn set_key_from_query(&mut self) {
+        self.key_source = KeySource::QueryPrefix(self.query.len());
     }
 
-    /// Sets the key to point to the state's key buffer.
-    ///
-    /// This is used after operations like reverse_lookup that build
-    /// the key in the state's buffer.
-    pub fn set_key_from_state_buf(&mut self) {
-        if let Some(ref state) = self.state {
-            let buf = state.key_buf();
-            // Set key to point to state's buffer
-            // SAFETY: The buffer is owned by state which is owned by self,
-            // so it will live as long as self lives.
-            self.key.set_bytes(buf);
-        } else {
-            panic!("Agent must have state to set key from state buffer");
-        }
+    /// Makes a prefix of the query the result key string.
+    pub(crate) fn set_key_from_query_prefix(&mut self, length: usize) {
+        assert!(length <= self.query.len(), "Prefix length out of bounds");
+        self.key_source = KeySource::QueryPrefix(length);
     }
 
-    /// Sets the key to point to the query buffer.
-    ///
-    /// This is used after a successful lookup to set the result key
-    /// to the query string that was searched for.
-    pub fn set_key_from_query(&mut self) {
-        let bytes = self.query.as_bytes();
-        self.key.set_bytes(bytes);
-    }
-
-    /// Sets the key to point to a prefix of the query buffer.
-    ///
-    /// This is used during prefix searches to set the result key
-    /// to a prefix of the query string.
-    ///
-    /// # Arguments
-    ///
-    /// * `length` - Length of the prefix
-    pub fn set_key_from_query_prefix(&mut self, length: usize) {
-        let bytes = self.query.as_bytes();
-        assert!(length <= bytes.len(), "Prefix length out of bounds");
-        self.key.set_bytes(&bytes[..length]);
-    }
-
-    /// Returns true if the agent has state.
+    /// Returns true if the agent has state initialized.
     pub fn has_state(&self) -> bool {
         self.state.is_some()
     }
 
-    /// Initializes state for complex searches.
+    /// Initializes the agent's state.
     ///
     /// # Errors
     ///
-    /// Returns an error if state is already initialized.
+    /// Returns an error if the state is already initialized.
     pub fn init_state(&mut self) -> io::Result<()> {
         if self.state.is_some() {
             return Err(io::Error::new(
@@ -221,7 +164,7 @@ impl Agent {
         Ok(())
     }
 
-    /// Clears the agent to empty state.
+    /// Clears the agent to initial state.
     pub fn clear(&mut self) {
         *self = Agent::new();
     }
@@ -232,27 +175,10 @@ impl Agent {
     }
 }
 
-/// Updates agent's key pointer after copying state.
-///
-/// In predictive search states, the agent's key points into the state's
-/// key buffer. After copying state, we need to update the pointer.
-#[allow(dead_code)]
-fn update_agent_after_copying_state(state: &State, agent: &mut Agent) {
-    match state.status_code() {
-        StatusCode::ReadyToPredictiveSearch | StatusCode::EndOfPredictiveSearch => {
-            // Key points into state buffer - repoint after copy
-            let key_buf = state.key_buf();
-            agent.key.set_bytes(key_buf);
-        }
-        _ => {
-            // Key is null or points to query - no update needed
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grimoire::trie::state::StatusCode;
 
     #[test]
     fn test_agent_new() {
@@ -295,14 +221,6 @@ mod tests {
     }
 
     #[test]
-    fn test_agent_set_key_str() {
-        let mut agent = Agent::new();
-        agent.set_key_str("test");
-
-        assert_eq!(agent.key().as_str(), "test");
-    }
-
-    #[test]
     fn test_agent_set_key_id() {
         let mut agent = Agent::new();
         agent.set_key_id(100);
@@ -341,7 +259,7 @@ mod tests {
         // Setting query should reset state status code
         agent.set_query_str("new query");
 
-        let state = agent.state().unwrap();
+        let state = agent.state_mut().unwrap();
         assert_eq!(state.status_code(), StatusCode::ReadyToAll);
     }
 
@@ -398,19 +316,39 @@ mod tests {
         assert!(cloned.has_state());
     }
 
+    // Rust-specific: the agent owns its query
     #[test]
-    fn test_agent_query_mut() {
+    fn test_agent_query_outlives_source() {
         let mut agent = Agent::new();
-        agent.query_mut().set_str("mutable");
-
-        assert_eq!(agent.query().as_str(), "mutable");
+        {
+            let s = String::from("temporary");
+            agent.set_query_str(&s);
+        }
+        assert_eq!(agent.query().as_str(), "temporary");
     }
 
+    // Rust-specific: a new query invalidates the previous result
     #[test]
-    fn test_agent_key_mut() {
+    fn test_agent_new_query_clears_key() {
         let mut agent = Agent::new();
-        agent.key_mut().set_id(99);
+        agent.set_query_str("long query");
+        agent.set_key_from_query();
+        assert_eq!(agent.key().as_str(), "long query");
 
-        assert_eq!(agent.key().id(), 99);
+        agent.set_query_str("x");
+        assert_eq!(agent.key().as_str(), "");
+    }
+
+    // Rust-specific: a clone has its own buffers
+    #[test]
+    fn test_agent_clone_is_independent() {
+        let mut agent = Agent::new();
+        agent.init_state().unwrap();
+        agent.state_mut().unwrap().key_buf_mut().extend(b"found");
+        agent.set_key_from_state_buf();
+
+        let cloned = agent.clone();
+        drop(agent);
+        assert_eq!(cloned.key().as_str(), "found");
     }
 }

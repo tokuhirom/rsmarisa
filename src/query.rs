@@ -2,114 +2,70 @@
 //!
 //! Ported from: include/marisa/query.h
 
-use std::fmt;
-
 /// Query represents a search query with a string and optional ID.
 ///
 /// A query can contain either:
-/// - A string to search for (ptr + length)
+/// - A string to search for, borrowed for `'a`
 /// - An ID to reverse lookup
-#[derive(Clone)]
-pub struct Query {
-    /// Pointer to query string data (borrowed).
-    ptr: Option<*const u8>,
-    /// Length of query string.
-    length: usize,
+///
+/// Note: Original C++ stores a raw pointer and leaves its lifetime to the
+/// caller. The Rust version borrows the string.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Query<'a> {
+    /// Query string data.
+    bytes: &'a [u8],
     /// Query ID for reverse lookup.
     id: usize,
 }
 
-// Manual Debug implementation since raw pointers don't implement Debug
-impl fmt::Debug for Query {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Query")
-            .field("ptr", &self.ptr.map(|_| "..."))
-            .field("length", &self.length)
-            .field("id", &self.id)
-            .finish()
-    }
-}
-
-impl Default for Query {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl Query {
+impl<'a> Query<'a> {
     /// Creates a new empty query.
     pub fn new() -> Self {
-        Query {
-            ptr: None,
-            length: 0,
-            id: 0,
-        }
+        Self::default()
     }
 
-    /// Returns the character at the specified index.
+    /// Returns the byte at the specified index.
     ///
     /// # Panics
     ///
     /// Panics if index is out of bounds.
     pub fn get(&self, i: usize) -> u8 {
-        assert!(i < self.length, "Index out of bounds");
-        if let Some(ptr) = self.ptr {
-            unsafe { *ptr.add(i) }
-        } else {
-            panic!("Query has no string data");
-        }
+        assert!(i < self.bytes.len(), "Index out of bounds");
+        self.bytes[i]
     }
 
-    /// Sets the query from a string slice.
-    pub fn set_str(&mut self, s: &str) {
-        self.ptr = Some(s.as_ptr());
-        self.length = s.len();
+    /// Sets the query string from a string slice.
+    pub fn set_str(&mut self, s: &'a str) {
+        self.bytes = s.as_bytes();
     }
 
-    /// Sets the query from a byte slice.
-    pub fn set_bytes(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() {
-            self.ptr = None;
-            self.length = 0;
-        } else {
-            self.ptr = Some(bytes.as_ptr());
-            self.length = bytes.len();
-        }
+    /// Sets the query string from a byte slice.
+    pub fn set_bytes(&mut self, bytes: &'a [u8]) {
+        self.bytes = bytes;
     }
 
-    /// Sets the query ID.
+    /// Sets the query ID for reverse lookup.
     pub fn set_id(&mut self, id: usize) {
         self.id = id;
     }
 
-    /// Returns the query as a byte slice.
-    ///
-    /// Returns an empty slice if no string is set.
-    pub fn as_bytes(&self) -> &[u8] {
-        if let Some(ptr) = self.ptr {
-            unsafe { std::slice::from_raw_parts(ptr, self.length) }
-        } else {
-            &[]
-        }
+    /// Returns the query string as bytes.
+    pub fn as_bytes(&self) -> &'a [u8] {
+        self.bytes
     }
 
-    /// Returns the query string as a str reference.
+    /// Returns the query string as a string slice.
     ///
     /// # Panics
     ///
-    /// Panics if the query contains invalid UTF-8.
-    pub fn as_str(&self) -> &str {
-        std::str::from_utf8(self.as_bytes()).expect("Invalid UTF-8 in query")
-    }
-
-    /// Returns a pointer to the query data.
-    pub fn ptr(&self) -> Option<*const u8> {
-        self.ptr
+    /// Panics if the bytes are not valid UTF-8.
+    pub fn as_str(&self) -> &'a str {
+        std::str::from_utf8(self.bytes).expect("Invalid UTF-8 in query")
     }
 
     /// Returns the length of the query string.
     pub fn length(&self) -> usize {
-        self.length
+        self.bytes.len()
     }
 
     /// Returns the query ID.
@@ -117,21 +73,16 @@ impl Query {
         self.id
     }
 
-    /// Clears the query to empty state.
+    /// Clears the query.
     pub fn clear(&mut self) {
         *self = Query::new();
     }
 
     /// Swaps with another query.
-    pub fn swap(&mut self, other: &mut Query) {
+    pub fn swap(&mut self, other: &mut Self) {
         std::mem::swap(self, other);
     }
 }
-
-// Safety: Query only holds a pointer that must remain valid for its lifetime.
-// The user is responsible for ensuring the borrowed data outlives the Query.
-unsafe impl Send for Query {}
-unsafe impl Sync for Query {}
 
 #[cfg(test)]
 mod tests {
