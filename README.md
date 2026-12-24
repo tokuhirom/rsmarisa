@@ -14,7 +14,7 @@ MARISA (Matching Algorithm with Recursively Implemented StorAge) is a static and
 **Why rsmarisa?**
 - Pure Rust implementation - no C++ dependencies or FFI overhead
 - Binary compatible with C++ marisa-trie (can read/write the same files)
-- Memory safe with comprehensive test coverage (321 tests)
+- Memory safe with comprehensive test coverage
 - Identical behavior to the original C++ library
 - Memory-mapped I/O support for efficient loading of large dictionaries
 
@@ -35,7 +35,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-rsmarisa = "0.2"
+rsmarisa = "1"
 ```
 
 ### Basic Usage
@@ -125,18 +125,6 @@ cargo run --example save_load
 
 ✅ **Production ready!** Core functionality is complete with full binary compatibility and all CLI tools working.
 
-**Latest Updates (v0.2.0 - 2026-01-27):**
-- ✅ **Memory-mapped I/O**: Added `Trie::mmap()` for efficient zero-copy loading of large dictionaries
-- ✅ **Instant startup**: O(1) load time for large dictionaries using memory mapping
-- ✅ **Static memory support**: `Trie::map()` for embedding dictionary data in binaries
-- ✅ **Binary compatibility**: Both `mmap()` and `load()` work with C++-created files
-
-**Upcoming in v0.3.0 (Breaking Change):**
-- 🔄 **Library name alignment**: The library name has been changed from `marisa` to `rsmarisa` to match the package name
-  - **Migration required**: Update all imports from `use marisa::` to `use rsmarisa::`
-  - **Why**: Eliminates confusion and aligns with Rust naming conventions
-  - **Impact**: All users must update their code when upgrading to v0.3.0
-
 See [CHANGELOG.md](CHANGELOG.md) for complete version history.
 
 ### What's Implemented
@@ -147,7 +135,7 @@ See [CHANGELOG.md](CHANGELOG.md) for complete version history.
 - ✅ **Binary I/O** - Save/load with C++ marisa-trie compatibility
 - ✅ **Memory-mapped I/O** - Efficient zero-copy loading
 - ✅ **File format validation** - "We love Marisa." header check
-- ✅ **321 comprehensive tests** - All passing ✅
+- ✅ **Comprehensive tests** - Ported from C++, plus Rust-specific tests
 
 ### Compatibility
 
