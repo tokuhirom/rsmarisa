@@ -10,103 +10,60 @@ use std::io;
 /// Block sizes for memory allocation.
 const BASE_BLOCK_SIZE: usize = 4096;
 const EXTRA_BLOCK_SIZE: usize = 1024;
-const KEY_BLOCK_SIZE: usize = 256;
+
+/// Block number that marks a string stored in `Keyset::extra_blocks`.
+const EXTRA_BLOCK: u32 = u32::MAX;
+
+/// Location of a key string in a keyset, with the key's ID or weight.
+#[derive(Clone, Copy, Default)]
+struct Entry {
+    /// Index in `base_blocks`, or `EXTRA_BLOCK`.
+    block: u32,
+    /// Offset in the base block, or the index in `extra_blocks`.
+    offset: u32,
+    /// Length of the key string.
+    length: u32,
+    /// ID, or the bits of the weight (a union in the original C++).
+    id_or_weight: u32,
+}
 
 /// Keyset collects keys for trie construction.
 ///
-/// Keys are stored in blocks to minimize allocations and provide
-/// stable addresses for borrowed string data.
+/// Key strings are copied into blocks to minimize allocations.
+///
+/// Note: Original C++ stores `Key` objects that point into the blocks. The Rust
+/// version stores the location of each string and creates a [`Key`] on access.
+#[derive(Default)]
 pub struct Keyset {
     /// Blocks of base size for normal string storage.
     base_blocks: Vec<Box<[u8; BASE_BLOCK_SIZE]>>,
     /// Blocks for strings larger than EXTRA_BLOCK_SIZE.
-    extra_blocks: Vec<Vec<u8>>,
-    /// Blocks of Key objects.
-    key_blocks: Vec<Box<[Key; KEY_BLOCK_SIZE]>>,
+    extra_blocks: Vec<Box<[u8]>>,
+    /// Location and ID or weight of each key.
+    entries: Vec<Entry>,
     /// Current write position in the current base block.
     ptr_offset: usize,
     /// Available space remaining in current base block.
     avail: usize,
-    /// Total number of keys.
-    size: usize,
     /// Total length of all key strings.
     total_length: usize,
-}
-
-impl Default for Keyset {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 impl Keyset {
     /// Creates a new empty keyset.
     pub fn new() -> Self {
-        Keyset {
-            base_blocks: Vec::new(),
-            extra_blocks: Vec::new(),
-            key_blocks: Vec::new(),
-            ptr_offset: 0,
-            avail: 0,
-            size: 0,
-            total_length: 0,
-        }
+        Self::default()
     }
 
-    /// Adds a key to the keyset.
-    pub fn push_back_key(&mut self, key: &Key) {
-        let key_bytes = key.as_bytes();
-        let key_ptr = self.reserve(key_bytes.len());
-
-        // Copy string data
-        unsafe {
-            std::ptr::copy_nonoverlapping(key_bytes.as_ptr(), key_ptr, key_bytes.len());
-        }
-
-        // Create new Key in key block
-        let key_block_idx = self.size / KEY_BLOCK_SIZE;
-        let key_idx = self.size % KEY_BLOCK_SIZE;
-        let new_key = &mut self.key_blocks[key_block_idx][key_idx];
-
-        // Set string from our stable storage
-        let stored_slice =
-            unsafe { std::slice::from_raw_parts(key_ptr as *const u8, key_bytes.len()) };
-        new_key.set_bytes(stored_slice);
-        new_key.set_id(key.id());
-
-        self.size += 1;
-        self.total_length += key_bytes.len();
+    /// Adds a key to the keyset, with its ID or weight.
+    pub fn push_back_key(&mut self, key: Key<'_>) {
+        // A key's length always fits in u32
+        self.push_entry(key.as_bytes(), None, key.id() as u32);
     }
 
     /// Adds a key with an end marker character.
-    pub fn push_back_key_with_marker(&mut self, key: &Key, end_marker: u8) {
-        if self.size / KEY_BLOCK_SIZE == self.key_blocks.len() {
-            self.append_key_block();
-        }
-
-        let key_bytes = key.as_bytes();
-        let total_len = key_bytes.len() + 1;
-        let key_ptr = self.reserve(total_len);
-
-        // Copy string data and add marker
-        unsafe {
-            std::ptr::copy_nonoverlapping(key_bytes.as_ptr(), key_ptr, key_bytes.len());
-            *key_ptr.add(key_bytes.len()) = end_marker;
-        }
-
-        // Create new Key in key block
-        let key_block_idx = self.size / KEY_BLOCK_SIZE;
-        let key_idx = self.size % KEY_BLOCK_SIZE;
-        let new_key = &mut self.key_blocks[key_block_idx][key_idx];
-
-        // Set string from our stable storage (without end marker)
-        let stored_slice =
-            unsafe { std::slice::from_raw_parts(key_ptr as *const u8, key_bytes.len()) };
-        new_key.set_bytes(stored_slice);
-        new_key.set_id(key.id());
-
-        self.size += 1;
-        self.total_length += key_bytes.len();
+    pub fn push_back_key_with_marker(&mut self, key: Key<'_>, end_marker: u8) {
+        self.push_entry(key.as_bytes(), Some(end_marker), key.id() as u32);
     }
 
     /// Adds a string to the keyset with default weight of 1.0.
@@ -120,62 +77,64 @@ impl Keyset {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "Key too long"));
         }
 
-        let key_ptr = self.reserve(bytes.len());
-
-        // Copy string data
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), key_ptr, bytes.len());
-        }
-
-        // Create new Key in key block
-        let key_block_idx = self.size / KEY_BLOCK_SIZE;
-        let key_idx = self.size % KEY_BLOCK_SIZE;
-        let key = &mut self.key_blocks[key_block_idx][key_idx];
-
-        // Set string from our stable storage
-        let stored_slice = unsafe { std::slice::from_raw_parts(key_ptr as *const u8, bytes.len()) };
-        key.set_bytes(stored_slice);
-        key.set_weight(weight);
-
-        self.size += 1;
-        self.total_length += bytes.len();
-
+        self.push_entry(bytes, None, weight.to_bits());
         Ok(())
     }
 
-    /// Returns a reference to the key at the specified index.
+    /// Returns the key at the specified index.
     ///
     /// # Panics
     ///
     /// Panics if index is out of bounds.
-    pub fn get(&self, i: usize) -> &Key {
-        assert!(i < self.size, "Index out of bounds");
-        &self.key_blocks[i / KEY_BLOCK_SIZE][i % KEY_BLOCK_SIZE]
+    pub fn get(&self, i: usize) -> Key<'_> {
+        assert!(i < self.entries.len(), "Index out of bounds");
+        let entry = self.entries[i];
+        let offset = entry.offset as usize;
+        let length = entry.length as usize;
+        let mut key = Key::new();
+        key.set_bytes(if entry.block == EXTRA_BLOCK {
+            &self.extra_blocks[offset][..length]
+        } else {
+            &self.base_blocks[entry.block as usize][offset..offset + length]
+        });
+        key.set_id(entry.id_or_weight as usize);
+        key
     }
 
-    /// Returns a mutable reference to the key at the specified index.
+    /// Sets the ID of the key at the specified index. This overwrites the weight.
+    ///
+    /// # Panics
+    ///
+    /// Panics if index is out of bounds or the ID is larger than `u32::MAX`.
+    pub fn set_id(&mut self, i: usize, id: usize) {
+        assert!(i < self.entries.len(), "Index out of bounds");
+        assert!(id <= u32::MAX as usize, "ID too large");
+        self.entries[i].id_or_weight = id as u32;
+    }
+
+    /// Sets the weight of the key at the specified index. This overwrites the ID.
     ///
     /// # Panics
     ///
     /// Panics if index is out of bounds.
-    pub fn get_mut(&mut self, i: usize) -> &mut Key {
-        assert!(i < self.size, "Index out of bounds");
-        &mut self.key_blocks[i / KEY_BLOCK_SIZE][i % KEY_BLOCK_SIZE]
+    pub fn set_weight(&mut self, i: usize, weight: f32) {
+        assert!(i < self.entries.len(), "Index out of bounds");
+        self.entries[i].id_or_weight = weight.to_bits();
     }
 
     /// Returns the number of keys in the keyset.
     pub fn num_keys(&self) -> usize {
-        self.size
+        self.entries.len()
     }
 
     /// Returns true if the keyset is empty.
     pub fn empty(&self) -> bool {
-        self.size == 0
+        self.entries.is_empty()
     }
 
     /// Returns the number of keys (alias for num_keys).
     pub fn size(&self) -> usize {
-        self.size
+        self.entries.len()
     }
 
     /// Returns the total length of all key strings.
@@ -187,7 +146,7 @@ impl Keyset {
     pub fn reset(&mut self) {
         self.ptr_offset = 0;
         self.avail = 0;
-        self.size = 0;
+        self.entries.clear();
         self.total_length = 0;
         // Keep allocated blocks for reuse
     }
@@ -202,38 +161,42 @@ impl Keyset {
         std::mem::swap(self, other);
     }
 
-    /// Reserves space for a string of the given size.
-    ///
-    /// Returns a mutable pointer to the reserved space.
-    fn reserve(&mut self, size: usize) -> *mut u8 {
-        // Ensure we have a key block for the new key
-        if self.size / KEY_BLOCK_SIZE == self.key_blocks.len() {
-            self.append_key_block();
-        }
+    /// Copies a string into the blocks and records its location.
+    fn push_entry(&mut self, bytes: &[u8], end_marker: Option<u8>, id_or_weight: u32) {
+        let size = bytes.len() + usize::from(end_marker.is_some());
+        let (block, offset) = if size > EXTRA_BLOCK_SIZE {
+            // For large strings, use an extra block
+            let mut data = Vec::with_capacity(size);
+            data.extend_from_slice(bytes);
+            data.extend(end_marker);
+            self.extra_blocks.push(data.into_boxed_slice());
+            (EXTRA_BLOCK, self.extra_blocks.len() - 1)
+        } else {
+            // Need a new base block?
+            if self.base_blocks.is_empty() || size > self.avail {
+                self.append_base_block();
+            }
 
-        // For large strings, use an extra block
-        if size > EXTRA_BLOCK_SIZE {
-            self.append_extra_block(size);
-            return self.extra_blocks.last_mut().unwrap().as_mut_ptr();
-        }
+            let block_idx = self.base_blocks.len() - 1;
+            let offset = self.ptr_offset;
+            let space = &mut self.base_blocks[block_idx][offset..offset + size];
+            space[..bytes.len()].copy_from_slice(bytes);
+            if let Some(marker) = end_marker {
+                space[bytes.len()] = marker;
+            }
 
-        // Need a new base block?
-        if size > self.avail {
-            self.append_base_block();
-        }
-
-        // Get pointer to available space
-        let block_idx = self.base_blocks.len() - 1;
-        let ptr = unsafe {
-            self.base_blocks[block_idx]
-                .as_mut_ptr()
-                .add(self.ptr_offset)
+            self.ptr_offset += size;
+            self.avail -= size;
+            (block_idx as u32, offset)
         };
 
-        self.ptr_offset += size;
-        self.avail -= size;
-
-        ptr
+        self.entries.push(Entry {
+            block,
+            offset: offset as u32,
+            length: bytes.len() as u32,
+            id_or_weight,
+        });
+        self.total_length += bytes.len();
     }
 
     /// Appends a new base block for string storage.
@@ -241,18 +204,6 @@ impl Keyset {
         self.base_blocks.push(Box::new([0u8; BASE_BLOCK_SIZE]));
         self.ptr_offset = 0;
         self.avail = BASE_BLOCK_SIZE;
-    }
-
-    /// Appends a new extra block for large string storage.
-    fn append_extra_block(&mut self, size: usize) {
-        self.extra_blocks.push(vec![0u8; size]);
-    }
-
-    /// Appends a new key block.
-    fn append_key_block(&mut self) {
-        // Create a new block with default Keys
-        let block = Box::new([(); KEY_BLOCK_SIZE].map(|_| Key::new()));
-        self.key_blocks.push(block);
     }
 }
 
@@ -307,7 +258,7 @@ mod tests {
         key.set_str(s);
         key.set_id(42);
 
-        keyset.push_back_key(&key);
+        keyset.push_back_key(key);
 
         assert_eq!(keyset.size(), 1);
         assert_eq!(keyset.get(0).as_str(), "example");
@@ -323,7 +274,7 @@ mod tests {
         key.set_str(s);
         key.set_id(10);
 
-        keyset.push_back_key_with_marker(&key, b'\0');
+        keyset.push_back_key_with_marker(key, b'\0');
 
         assert_eq!(keyset.size(), 1);
         assert_eq!(keyset.get(0).as_str(), "test");
@@ -331,15 +282,11 @@ mod tests {
     }
 
     #[test]
-    fn test_keyset_get_mut() {
+    fn test_keyset_set_id() {
         let mut keyset = Keyset::new();
         keyset.push_back_str("hello").unwrap();
 
-        {
-            let key = keyset.get_mut(0);
-            key.set_id(99);
-        }
-
+        keyset.set_id(0, 99);
         assert_eq!(keyset.get(0).id(), 99);
     }
 

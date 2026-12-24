@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- **Breaking**: `Agent`, `Key`, `Query` and `Keyset` no longer hold raw pointers, so callers do not have to manage string lifetimes
+  - `Agent` copies the query, so the string passed to `set_query_str()` / `set_query_bytes()` may be dropped before the search
+  - `Key` and `Query` now borrow their string (`Key<'a>`, `Query<'a>`), and `Agent::key()`, `Agent::query()` and `Keyset::get()` return them by value
+  - `Keyset::push_back_key()` and `push_back_key_with_marker()` take `Key` by value
+  - `Keyset::get_mut()` is replaced by `Keyset::set_id()` and `Keyset::set_weight()`
+  - Removed `Key::ptr()`, `Query::ptr()`, `Agent::query_mut()`, `Agent::key_mut()`, `Agent::state()`, `Agent::state_mut()` and the `Agent::set_key_*()` methods
 - Build dictionaries about 1.5x faster, and search small dictionaries up to 10% faster (see BENCHMARKS.md)
 
 ### Fixed

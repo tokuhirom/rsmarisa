@@ -249,7 +249,7 @@ impl LoudsTrie {
         // Update keyset with final key IDs
         for &(terminal_node, original_idx) in &pairs {
             let key_id = self.terminal_flags.rank1(terminal_node as usize);
-            keyset.get_mut(original_idx as usize).set_id(key_id);
+            keyset.set_id(original_idx as usize, key_id);
         }
     }
 

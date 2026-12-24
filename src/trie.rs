@@ -1052,4 +1052,23 @@ mod tests {
         assert_eq!(agent.key().as_str(), "abcyzw");
         assert!(!trie.predictive_search(&mut agent));
     }
+
+    // Rust-specific: a failed search must not leave the key pointing to a
+    // buffer that the search reallocated
+    #[test]
+    fn test_key_after_failed_search_on_reused_agent() {
+        let mut keyset = Keyset::new();
+        keyset.push_back_str("apple").unwrap();
+        let mut trie = Trie::new();
+        trie.build(&mut keyset, 0);
+
+        let mut agent = Agent::new();
+        agent.set_query_id(0);
+        trie.reverse_lookup(&mut agent);
+        assert_eq!(agent.key().as_str(), "apple");
+
+        agent.set_query_str("zzz");
+        assert!(!trie.predictive_search(&mut agent));
+        assert_eq!(agent.key().as_str(), "");
+    }
 }

@@ -159,55 +159,19 @@ fn test_bit_vector_rust_specific() {
 
 - **Minimize `unsafe`**: Only use `unsafe` where necessary for performance or C++ compatibility; document why it's needed
 
-### Memory Safety with Raw Pointers
+### Memory Safety
 
-**Critical**: This codebase uses raw pointers extensively (especially in `Key` struct) to maintain C++ API compatibility. Extra care is required to avoid use-after-free bugs.
+C++ marisa-trie stores raw pointers to the caller's strings in `Key`, `Query` and `Agent`. The Rust version must not, because safe code could then read freed memory:
 
-**Common Pitfall - Dangling Pointers**:
-```rust
-// ❌ WRONG: Temporary Vec is freed, leaving dangling pointer
-let temp_vec = state.key_buf().to_vec();
-agent.set_key_bytes(&temp_vec);  // Stores raw pointer
-// temp_vec dropped here → pointer now invalid!
+- `Key<'a>` and `Query<'a>` borrow their string
+- `Agent` copies the query into its own reusable buffer, and records where the result key is stored instead of a pointer to it
+- `Keyset` stores the location of each string and creates a `Key` on access
 
-// ✅ CORRECT: Point to long-lived buffer
-agent.set_key_from_state_buf();  // Points to agent's own state buffer
+Keep it this way when porting upstream changes. If raw pointers are unavoidable in the internal modules, document why the data outlives them, and test with Address Sanitizer:
+
+```bash
+RUSTFLAGS="-Z sanitizer=address" cargo +nightly test
 ```
-
-**Guidelines for Raw Pointer Usage**:
-
-1. **Never point to temporary data**: Raw pointers must only reference data that will outlive the pointer's usage
-   - ✅ Good: Point to agent's internal buffers (query, state.key_buf)
-   - ✅ Good: Point to static data or heap-allocated data with known lifetime
-   - ❌ Bad: Point to local Vec that gets dropped
-   - ❌ Bad: Point to `.to_vec()` results
-
-2. **Document lifetime assumptions**: When storing raw pointers, document the expected lifetime
-   ```rust
-   pub fn set_bytes(&mut self, bytes: &[u8]) {
-       // SAFETY: Caller must ensure bytes outlive this Key instance
-       self.ptr = Some(bytes.as_ptr());
-   }
-   ```
-
-3. **Provide safe helper methods**: Add convenience methods that manage lifetimes correctly
-   ```rust
-   pub fn set_key_from_state_buf(&mut self) {
-       // Safe: state is owned by self, so buffer lives as long as self
-       let buf = self.state.as_ref().unwrap().key_buf();
-       self.key.set_bytes(buf);
-   }
-   ```
-
-4. **Test with Address Sanitizer**: When debugging memory issues, use:
-   ```bash
-   RUSTFLAGS="-Z sanitizer=address" cargo test
-   ```
-
-**Known Safe Patterns in this Codebase**:
-- `agent.set_key_from_query()` - Points to agent's query buffer ✅
-- `agent.set_key_from_state_buf()` - Points to agent's state buffer ✅
-- `key.set_str(s)` where `s` is from function parameter - Caller ensures lifetime ✅
 
 ### API Design
 
