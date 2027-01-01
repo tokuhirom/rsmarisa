@@ -186,6 +186,9 @@ impl Trie {
     /// for a million keys. It reads nearly the whole file, so that `mmap()` no
     /// longer saves memory for the parts that searches don't need.
     ///
+    /// The result doesn't hold anymore if a file loaded with `mmap()` is modified
+    /// afterwards.
+    ///
     /// It can't notice every kind of damage: a changed character in a key just
     /// results in another key.
     ///
