@@ -793,7 +793,7 @@ impl LoudsTrie {
         use crate::grimoire::trie::header::Header;
         Header::new().map(&mut mapper)?;
         let mut temp = LoudsTrie::new();
-        temp.map_internal(&mut mapper)?;
+        temp.map_internal(&mut mapper, 1)?;
         *self = temp;
         Ok(())
     }
@@ -817,7 +817,7 @@ impl LoudsTrie {
         // Map into a temporary so that, on failure, `self` is not left with
         // vectors pointing into a mapping that is about to be dropped.
         let mut temp = LoudsTrie::new();
-        temp.map_internal(&mut mapper)?;
+        temp.map_internal(&mut mapper, 1)?;
         // CRITICAL: Keep mapper alive to keep mmap'd memory valid
         temp.mapper = Some(mapper);
         *self = temp;
@@ -841,11 +841,12 @@ impl LoudsTrie {
     /// # Arguments
     ///
     /// * `mapper` - Mapper to read from
+    /// * `trie_id` - 1 for the first trie, 2 for its next trie, and so on
     ///
     /// # Errors
     ///
     /// Returns an error if mapping fails.
-    fn map_internal(&mut self, mapper: &mut Mapper) -> std::io::Result<()> {
+    fn map_internal(&mut self, mapper: &mut Mapper, trie_id: usize) -> std::io::Result<()> {
         // Map all component data structures
         self.louds.map(mapper)?;
         self.terminal_flags.map(mapper)?;
@@ -856,8 +857,9 @@ impl LoudsTrie {
 
         // Check if next_trie should exist
         if self.link_flags.num_1s() != 0 && self.tail.empty() {
+            check_trie_id(trie_id + 1)?;
             let mut next = Box::new(LoudsTrie::new());
-            next.map_internal(mapper)?;
+            next.map_internal(mapper, trie_id + 1)?;
             self.next_trie = Some(next);
         }
 
@@ -871,7 +873,7 @@ impl LoudsTrie {
 
         // Map and parse config flags
         let temp_config_flags: u32 = mapper.map_value()?;
-        self.config.parse(temp_config_flags as i32);
+        self.config.parse_stored(temp_config_flags)?;
 
         Ok(())
     }
@@ -888,7 +890,7 @@ impl LoudsTrie {
     pub fn read(&mut self, reader: &mut Reader<'_>) -> std::io::Result<()> {
         use crate::grimoire::trie::header::Header;
         Header::new().read(reader)?;
-        self.read_internal(reader)
+        self.read_internal(reader, 1)
     }
 
     /// Writes the trie to a writer (with header).
@@ -923,11 +925,12 @@ impl LoudsTrie {
     /// # Arguments
     ///
     /// * `reader` - Reader to read from
+    /// * `trie_id` - 1 for the first trie, 2 for its next trie, and so on
     ///
     /// # Errors
     ///
     /// Returns an error if reading fails
-    fn read_internal(&mut self, reader: &mut Reader<'_>) -> std::io::Result<()> {
+    fn read_internal(&mut self, reader: &mut Reader<'_>, trie_id: usize) -> std::io::Result<()> {
         // Read all component data structures
         self.louds.read(reader)?;
         self.terminal_flags.read(reader)?;
@@ -938,8 +941,9 @@ impl LoudsTrie {
 
         // Check if next_trie should exist
         if self.link_flags.num_1s() != 0 && self.tail.empty() {
+            check_trie_id(trie_id + 1)?;
             let mut next = Box::new(LoudsTrie::new());
-            next.read_internal(reader)?;
+            next.read_internal(reader, trie_id + 1)?;
             self.next_trie = Some(next);
         }
 
@@ -953,7 +957,7 @@ impl LoudsTrie {
 
         // Read and parse config flags
         let temp_config_flags: u32 = reader.read()?;
-        self.config.parse(temp_config_flags as i32);
+        self.config.parse_stored(temp_config_flags)?;
 
         Ok(())
     }
@@ -1003,6 +1007,113 @@ impl LoudsTrie {
         writer.write(&(self.config.flags() as u32))?;
 
         Ok(())
+    }
+
+    /// Checks that the trie is one that `build()` could have produced, as far as
+    /// the searches rely on it.
+    ///
+    /// # Arguments
+    ///
+    /// * `trie_id` - 1 for the first trie, 2 for its next trie, and so on
+    ///
+    /// # Errors
+    ///
+    /// Returns an error that names the first problem found.
+    pub(crate) fn validate(&self, trie_id: usize) -> std::io::Result<()> {
+        let ensure = |ok: bool, message: &str| match ok {
+            true => Ok(()),
+            false => Err(invalid_data(message)),
+        };
+        let is_first = trie_id == 1;
+
+        // Bit vectors, and the indices that the searches use
+        self.louds.validate(is_first, true)?;
+        self.link_flags.validate(false, false)?;
+        let num_nodes = self.louds.num_1s();
+        ensure(num_nodes > 0, "no root node")?;
+        ensure(
+            self.louds.num_0s() == num_nodes + 2,
+            "wrong number of 0s in LOUDS",
+        )?;
+        ensure(self.bases.size() == num_nodes, "wrong number of bases")?;
+        ensure(
+            self.link_flags.size() == num_nodes,
+            "wrong number of link flags",
+        )?;
+        if is_first {
+            self.terminal_flags.validate(false, true)?;
+            ensure(
+                self.terminal_flags.size() == num_nodes + 1 && !self.terminal_flags.get(num_nodes),
+                "wrong number of terminal flags",
+            )?;
+        }
+
+        // The i-th 0 is followed by the children of node i, which must itself
+        // appear before that. This makes parents smaller than their children.
+        ensure(
+            self.louds.get(0) && !self.louds.get(1),
+            "wrong start of LOUDS",
+        )?;
+        // No early exit and no branch on the bits, which are hard to predict.
+        let (mut ones, mut zeros) = (0, 0);
+        let mut is_tree = true;
+        for bit in self.louds.iter() {
+            is_tree &= bit | (ones > zeros.min(num_nodes - 1));
+            ones += usize::from(bit);
+            zeros += usize::from(!bit);
+        }
+        ensure(is_tree, "LOUDS is not a tree")?;
+        let num_l1_nodes = self.louds.iter().skip(2).take_while(|&bit| bit).count();
+        ensure(
+            self.num_l1_nodes == num_l1_nodes,
+            "wrong number of level-1 nodes",
+        )?;
+
+        // Links
+        let num_links = self.link_flags.num_1s();
+        ensure(self.extras.size() == num_links, "wrong number of extras")?;
+        self.extras.validate()?;
+        self.tail.validate()?;
+        let link_end = match &self.next_trie {
+            Some(next) => next.bases.size(),
+            None => self.tail.size(),
+        };
+        // The root node of the next trie is not a key
+        let link_begin = usize::from(self.next_trie.is_some());
+        for (link_id, node_id) in self.link_flags.iter_1s().enumerate() {
+            let link = self.get_link_with_id(node_id, link_id);
+            ensure((link_begin..link_end).contains(&link), "link out of range")?;
+        }
+        ensure(!self.link_flags.get(0), "link at the root node")?;
+
+        // Cache
+        ensure(
+            self.cache.size().is_power_of_two(),
+            "cache size is not a power of two",
+        )?;
+        for cache in self.cache.as_slice() {
+            let (parent, child) = (cache.parent(), cache.child());
+            if (parent, child) == (u32::MAX as usize, u32::MAX as usize) {
+                continue;
+            }
+            ensure(
+                child > 0
+                    && child < num_nodes
+                    && self.louds.select1(child) - child - 1 == parent
+                    && cache.base() == self.bases[child],
+                "wrong node in the cache",
+            )?;
+            let extra = match self.link_flags.get(child) {
+                true => self.extras.get(self.link_flags.rank1(child)),
+                false => crate::base::INVALID_EXTRA,
+            };
+            ensure(cache.extra() == extra as usize, "wrong link in the cache")?;
+        }
+
+        match &self.next_trie {
+            Some(next) => next.validate(trie_id + 1),
+            None => Ok(()),
+        }
     }
 
     /// Looks up a key in the trie.
@@ -1705,6 +1816,21 @@ impl LoudsTrie {
             }
         }
     }
+}
+
+/// Checks that a dictionary does not nest more tries than can be built.
+///
+/// Without this, a broken file could make loading recurse until the stack
+/// overflows.
+fn check_trie_id(trie_id: usize) -> std::io::Result<()> {
+    if trie_id > crate::base::NumTries::MAX as usize {
+        return Err(invalid_data("too many tries"));
+    }
+    Ok(())
+}
+
+fn invalid_data(message: &str) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
 }
 
 /// Counts the leading bytes that two strings have in common.

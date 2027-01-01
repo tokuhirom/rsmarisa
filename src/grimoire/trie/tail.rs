@@ -265,6 +265,28 @@ impl Tail {
         Ok(())
     }
 
+    /// Checks that a string in the tail ends within the buffer.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the last byte is not the end of a string.
+    pub(crate) fn validate(&self) -> io::Result<()> {
+        let size = self.buf.size();
+        let ends = match self.mode() {
+            TailMode::TextTail => size == 0 || self.buf[size - 1] == 0,
+            TailMode::BinaryTail => {
+                self.end_flags.size() == size && !self.buf.empty() && self.end_flags.get(size - 1)
+            }
+        };
+        if !ends {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tail does not end",
+            ));
+        }
+        Ok(())
+    }
+
     /// Restores a key from the tail at the given offset.
     ///
     /// Appends the tail string to the agent's key buffer.
