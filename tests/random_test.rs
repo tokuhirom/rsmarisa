@@ -154,6 +154,8 @@ proptest! {
         check(&loaded, &set, &queries)?;
         let mut mapped = Trie::new();
         mapped.mmap(path).unwrap();
+        prop_assert!(loaded.validate().is_ok());
+        prop_assert!(mapped.validate().is_ok());
         check(&mapped, &set, &queries)?;
 
         for trie in [&loaded, &mapped] {
