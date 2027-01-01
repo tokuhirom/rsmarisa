@@ -38,6 +38,7 @@ clap = { version = "4.6", features = ["derive"] }
 memmap2 = { version = "0.9.12", optional = true }
 
 [dev-dependencies]
+proptest = { version = "1.11", default-features = false, features = ["std"] }
 tempfile = "3.27"
 
 [lib]
