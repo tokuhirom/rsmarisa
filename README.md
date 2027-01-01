@@ -159,6 +159,9 @@ cargo test -- --nocapture
 
 # Run specific test
 cargo test test_trie_lookup
+
+# Run more random key sets than the default 256
+PROPTEST_CASES=5000 cargo test --release --test random_test
 ```
 
 ## CLI Tools
