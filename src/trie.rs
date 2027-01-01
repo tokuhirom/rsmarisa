@@ -177,10 +177,14 @@ impl Trie {
 
     /// Checks that a loaded trie is not broken.
     ///
-    /// `load()`, `read()`, `mmap()` and `map()` only check the header and the
-    /// sizes. If the file was damaged without changing its size, they succeed,
-    /// and a search may then panic or never end. After this method has returned
-    /// `Ok`, no search does.
+    /// `load()`, `read()`, `mmap()` and `map()` only check the header, the sizes,
+    /// the configuration flags and the number of nested tries. If other parts of
+    /// the file were damaged without changing its size, they succeed, and a search
+    /// may then panic or never end.
+    ///
+    /// After this method has returned `Ok`, damage doesn't cause that anymore, as
+    /// long as the search is called as documented. Wrong arguments still panic as
+    /// they do with any trie, such as an ID out of range for `reverse_lookup()`.
     ///
     /// The time it takes is proportional to the size of the trie, about 20 ms
     /// for a million keys. It reads nearly the whole file, so that `mmap()` no
