@@ -236,6 +236,28 @@ impl FlatVector {
         Ok(())
     }
 
+    /// Checks that all values can be read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the mask doesn't match the value size, or if there
+    /// are no units to read from.
+    pub(crate) fn validate(&self) -> std::io::Result<()> {
+        // `map()` and `read()` have checked that the values fit in the units,
+        // but values of 0 bits need a unit, too.
+        let mask = match self.value_size {
+            0 => 0,
+            value_size => u32::MAX >> (32 - value_size),
+        };
+        if self.mask != mask || (self.size > 0 && self.units.empty()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "wrong value size",
+            ));
+        }
+        Ok(())
+    }
+
     /// Writes the flat vector to a writer.
     ///
     /// Format (matching C++ marisa-trie):

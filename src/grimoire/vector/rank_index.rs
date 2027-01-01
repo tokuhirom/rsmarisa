@@ -11,7 +11,7 @@
 /// This structure stores rank information for efficient rank queries on bit vectors.
 /// It uses bit packing to store one absolute rank (32 bits) and 7 relative ranks
 /// (packed into two 32-bit values).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RankIndex {
     /// Absolute rank count (full 32 bits).
     abs: u32,

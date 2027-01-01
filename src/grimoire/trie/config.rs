@@ -60,6 +60,45 @@ impl Config {
         self.swap(&mut temp);
     }
 
+    /// Parses configuration flags read from a dictionary.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the flags are not valid, where `parse()` panics.
+    pub(crate) fn parse_stored(&mut self, config_flags: u32) -> std::io::Result<()> {
+        let has = |mask: i32, values: &[i32]| {
+            let bits = config_flags & mask as u32;
+            bits == 0 || values.iter().any(|&value| bits == value as u32)
+        };
+        let valid = config_flags & !(masks::CONFIG_MASK as u32) == 0
+            && has(
+                masks::CACHE_LEVEL_MASK,
+                &[
+                    CacheLevel::Huge as i32,
+                    CacheLevel::Large as i32,
+                    CacheLevel::Normal as i32,
+                    CacheLevel::Small as i32,
+                    CacheLevel::Tiny as i32,
+                ],
+            )
+            && has(
+                masks::TAIL_MODE_MASK,
+                &[TailMode::TextTail as i32, TailMode::BinaryTail as i32],
+            )
+            && has(
+                masks::NODE_ORDER_MASK,
+                &[NodeOrder::Label as i32, NodeOrder::Weight as i32],
+            );
+        if !valid {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid configuration flags",
+            ));
+        }
+        self.parse(config_flags as i32);
+        Ok(())
+    }
+
     /// Returns the configuration as bit flags.
     ///
     /// # Returns
