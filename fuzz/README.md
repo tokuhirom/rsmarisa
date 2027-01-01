@@ -17,6 +17,11 @@ cargo +nightly fuzz run load_and_search -- -max_len=8192 -timeout=5
 - loading returns an error instead of panicking, for `read()` and `map()` alike
 - after `Trie::validate()` has succeeded, searches neither panic nor run forever
 
+Only the searches that it makes are checked. To keep each run short, it stops after
+200 results per query for `predictive_search()` and after the first 200 IDs for
+`reverse_lookup()`, and skips both if the dictionary has more than 4 nested tries.
+So it doesn't show that listing all keys ends.
+
 An input that causes a problem is written to `fuzz/artifacts/`. Run it again with
 `cargo +nightly fuzz run load_and_search FILE`. When fixing the problem, add a
 normal test for it as well, since CI fuzzes only for a short time.
