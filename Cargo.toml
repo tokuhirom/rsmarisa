@@ -1,6 +1,6 @@
 [package]
 name = "rsmarisa"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 authors = ["rust-marisa contributors"]
 license = "BSD-2-Clause"
@@ -16,6 +16,7 @@ exclude = [
     "bin/*.rs",
     "tests/cpp_*.cc",
     ".github/",
+    "fuzz/",
     "BENCHMARKS.md",
     "CLAUDE.md",
     "PORTING_STATUS.md",

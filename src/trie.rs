@@ -175,6 +175,52 @@ impl Trie {
         Ok(())
     }
 
+    /// Checks that a loaded trie is not broken.
+    ///
+    /// `load()`, `read()`, `mmap()` and `map()` only check the header, the sizes,
+    /// the configuration flags and the number of nested tries. If other parts of
+    /// the file were damaged without changing its size, they succeed, and a search
+    /// may then panic or never end.
+    ///
+    /// After this method has returned `Ok`, damage doesn't cause that anymore, as
+    /// long as the search is called as documented. Wrong arguments still panic as
+    /// they do with any trie, such as an ID out of range for `reverse_lookup()`.
+    ///
+    /// The time it takes is proportional to the size of the trie, about 20 ms
+    /// for a million keys. It reads nearly the whole file, so that `mmap()` no
+    /// longer saves memory for the parts that searches don't need.
+    ///
+    /// The result doesn't hold anymore if a file loaded with `mmap()` is modified
+    /// afterwards.
+    ///
+    /// It can't notice every kind of damage: a changed character in a key just
+    /// results in another key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the trie is broken, or empty (not built).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use rsmarisa::Trie;
+    ///
+    /// let mut trie = Trie::new();
+    /// trie.mmap("dictionary.marisa")?;
+    /// trie.validate()?;
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    // Note: C++ has no such check.
+    pub fn validate(&self) -> std::io::Result<()> {
+        match self.trie.as_ref() {
+            Some(trie) => trie.validate(1),
+            None => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Cannot validate empty trie (not built)",
+            )),
+        }
+    }
+
     /// Saves a trie to a file.
     ///
     /// # Arguments
@@ -1070,5 +1116,136 @@ mod tests {
         agent.set_query_str("zzz");
         assert!(!trie.predictive_search(&mut agent));
         assert_eq!(agent.key().as_str(), "");
+    }
+
+    /// Serialized tries with nested tries, and with each TAIL mode.
+    fn serialized_tries() -> Vec<Vec<u8>> {
+        let words = [
+            "",
+            "a",
+            "app",
+            "apple",
+            "application",
+            "pineapple",
+            "banana",
+            "かな/仮名",
+            "かな漢字/仮名漢字",
+        ];
+        [1 | 0x1000, 1 | 0x2000, 3 | 0x1000]
+            .map(|flags| {
+                let mut keyset = Keyset::new();
+                for word in words {
+                    keyset.push_back_str(word).unwrap();
+                }
+                let mut trie = Trie::new();
+                trie.build(&mut keyset, flags);
+                let mut writer = Writer::from_vec(Vec::new());
+                trie.write(&mut writer).unwrap();
+                writer.into_inner().unwrap()
+            })
+            .to_vec()
+    }
+
+    // Rust-specific: a file that was damaged without changing its size
+    #[test]
+    fn test_validate_broken_trie() {
+        let mut num_rejected = 0;
+        for good in serialized_tries() {
+            // All bytes after the header
+            for i in 16..good.len() {
+                for mask in [0x01, 0x80, 0xff] {
+                    let mut bytes = good.clone();
+                    bytes[i] ^= mask;
+                    let mut trie = Trie::new();
+                    if trie.read(&mut Reader::from_bytes(&bytes)).is_err() {
+                        continue;
+                    }
+                    if trie.validate().is_err() {
+                        num_rejected += 1;
+                        continue;
+                    }
+
+                    // These must neither panic nor run forever
+                    let mut agent = Agent::new();
+                    agent.set_query_str("");
+                    let mut num_found = 0;
+                    while trie.predictive_search(&mut agent) {
+                        num_found += 1;
+                    }
+                    assert_eq!(num_found, trie.num_keys());
+                    for id in 0..trie.num_keys() {
+                        agent.set_query_id(id);
+                        trie.reverse_lookup(&mut agent);
+                    }
+                    for query in ["pineapple", "かな漢字/仮名漢字です"] {
+                        agent.set_query_str(query);
+                        trie.lookup(&mut agent);
+                        while trie.common_prefix_search(&mut agent) {}
+                    }
+                }
+            }
+        }
+        assert!(num_rejected > 0);
+    }
+
+    // Rust-specific
+    #[test]
+    fn test_validate_valid_trie() {
+        assert!(Trie::new().validate().is_err());
+
+        let many: Vec<String> = (0..20_000u32).map(|i| (i * 7919).to_string()).collect();
+        let nuls = ["a\0b", "a\0", "\0\0"].map(String::from).to_vec();
+        for keys in [vec![], vec![String::new()], nuls, many] {
+            for flags in [0, 1, 2, 5, 0x2000, 0x20000] {
+                let mut keyset = Keyset::new();
+                for key in &keys {
+                    keyset.push_back_str(key).unwrap();
+                }
+                let mut trie = Trie::new();
+                trie.build(&mut keyset, flags);
+                trie.validate().unwrap();
+            }
+        }
+    }
+
+    // Rust-specific: these used to panic while loading
+    #[test]
+    fn test_read_invalid_config_flags() {
+        let good = &serialized_tries()[0];
+        for flags in [u32::MAX, 0x0008_0000 << 1, 0xf80, 0xf000, 0xf_0000] {
+            let mut bytes = good.clone();
+            let at = bytes.len() - 4;
+            bytes[at..].copy_from_slice(&flags.to_le_bytes());
+            let mut trie = Trie::new();
+            let err = trie.read(&mut Reader::from_bytes(&bytes)).unwrap_err();
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    // Rust-specific: endlessly nested tries used to overflow the stack
+    #[test]
+    fn test_read_too_many_tries() {
+        // A trie that has one link and an empty TAIL, up to where its next trie
+        // starts
+        let mut level = Vec::new();
+        for _ in 0..2 {
+            level.extend([0; 40]); // louds and terminal_flags: empty
+        }
+        level.extend(8u64.to_le_bytes()); // link_flags: one unit
+        level.extend(1u64.to_le_bytes());
+        level.extend(1u32.to_le_bytes()); // size
+        level.extend(1u32.to_le_bytes()); // num_1s
+        level.extend([0; 24]); // indices
+        level.extend([0; 8]); // bases
+        level.extend([0; 24]); // extras
+        level.extend([0; 48]); // tail
+
+        let mut bytes = b"We love Marisa.\0".to_vec();
+        for _ in 0..100_000 {
+            bytes.extend(&level);
+        }
+        let mut trie = Trie::new();
+        let err = trie.read(&mut Reader::from_bytes(&bytes)).unwrap_err();
+        assert_eq!(err.to_string(), "too many tries");
     }
 }

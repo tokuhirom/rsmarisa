@@ -102,6 +102,27 @@ impl BitVector {
         (self.units[unit_index] & ((1 as Unit) << bit_offset)) != 0
     }
 
+    /// Returns an iterator over the bits.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = bool> + '_ {
+        let units = self.units.as_slice().iter();
+        units
+            .flat_map(|&unit| (0..WORD_SIZE).map(move |i| (unit >> i) & 1 != 0))
+            .take(self.size)
+    }
+
+    /// Returns an iterator over the positions of the 1-bits.
+    pub(crate) fn iter_1s(&self) -> impl Iterator<Item = usize> + '_ {
+        let units = self.units.as_slice().iter().enumerate();
+        units.flat_map(|(unit_id, &unit)| {
+            let mut rest = unit;
+            std::iter::from_fn(move || {
+                let pos = (rest != 0).then(|| unit_id * WORD_SIZE + rest.trailing_zeros() as usize);
+                rest &= rest.wrapping_sub(1);
+                pos
+            })
+        })
+    }
+
     /// Returns the number of 0-bits in the vector.
     #[inline]
     pub fn num_0s(&self) -> usize {
@@ -290,6 +311,53 @@ impl BitVector {
         self.select0s.write(writer)?;
         self.select1s.write(writer)?;
 
+        Ok(())
+    }
+
+    /// Checks that the counts and the indices match the bits.
+    ///
+    /// # Arguments
+    ///
+    /// * `needs_select0` - Whether the select0 index must exist
+    /// * `needs_select1` - Whether the select1 index must exist
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if they don't match, or if an index is missing.
+    pub(crate) fn validate(&self, needs_select0: bool, needs_select1: bool) -> std::io::Result<()> {
+        let error = |message| {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                message,
+            ))
+        };
+        let units = self.units.as_slice();
+        if units.len() != self.size.div_ceil(WORD_SIZE) {
+            return error("bit vector size does not match units");
+        }
+        let used = self.size % WORD_SIZE;
+        if used != 0 && units[units.len() - 1] >> used != 0 {
+            return error("bits after the end of bit vector");
+        }
+        if (needs_select0 && self.select0s.empty()) || (needs_select1 && self.select1s.empty()) {
+            return error("bit vector has no select index");
+        }
+
+        // The index is small, so build it again and compare
+        let mut expected = BitVector::new();
+        for &unit in units {
+            expected.units.push_back(unit);
+        }
+        expected.size = self.size;
+        expected.build_index_internal(!self.select0s.empty(), !self.select1s.empty());
+        let num_1s = expected.ranks[expected.ranks.size() - 1].abs();
+        if self.num_1s != num_1s
+            || self.ranks.as_slice() != expected.ranks.as_slice()
+            || self.select0s.as_slice() != expected.select0s.as_slice()
+            || self.select1s.as_slice() != expected.select1s.as_slice()
+        {
+            return error("bit vector index does not match bits");
+        }
         Ok(())
     }
 

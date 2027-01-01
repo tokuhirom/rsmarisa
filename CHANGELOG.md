@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v1.1.0](https://github.com/tokuhirom/rsmarisa/compare/v1.0.0...v1.1.0) - 2027-01-01
+
+- test: fuzz loading and searching broken dictionaries by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/45
+- feat: add Trie::validate() to detect broken dictionaries by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/44
+- chore(deps): bump the github-actions group with 2 updates by @dependabot[bot] in https://github.com/tokuhirom/rsmarisa/pull/43
+
+## [Unreleased]
+
+### Added
+- `Trie::validate()` checks that a loaded dictionary is not broken, so that searching it neither panics nor runs forever
+
+### Fixed
+- Return an error instead of panicking when the configuration flags of a dictionary are invalid, and instead of overflowing the stack when it has too many nested tries
+
 ## [v1.0.0](https://github.com/tokuhirom/rsmarisa/compare/v0.4.5...v1.0.0) - 2026-12-24
 
 - fix: make large dictionaries byte-identical to C++ marisa-trie by @tokuhirom in https://github.com/tokuhirom/rsmarisa/pull/38
