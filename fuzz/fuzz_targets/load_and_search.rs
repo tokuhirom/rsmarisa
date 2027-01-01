@@ -28,10 +28,10 @@ fuzz_target!(|input: &[u8]| {
     let mut read = Trie::new();
     let is_read = read.read(&mut Reader::from_bytes(data)).is_ok();
 
-    let mut mapped = Trie::new();
-    // SAFETY: `mapped` is dropped before `data`, and `Vec<u64>` is only used to
-    // align the data.
     let mut words = vec![0u64; data.len().div_ceil(8)];
+    let mut mapped = Trie::new();
+    // SAFETY: `mapped` is declared after `words`, so it is dropped first. `Vec<u64>`
+    // is only used to align the data.
     let bytes: &'static [u8] = unsafe {
         let ptr = words.as_mut_ptr().cast::<u8>();
         std::ptr::copy_nonoverlapping(data.as_ptr(), ptr, data.len());
