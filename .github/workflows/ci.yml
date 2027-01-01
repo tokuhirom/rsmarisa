@@ -150,6 +150,33 @@ jobs:
       - name: Check WASM build (default features)
         run: cargo check --lib --target wasm32-unknown-unknown
 
+  fuzz:
+    name: Fuzzing
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: fuzz
+
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+
+      - name: Make valid dictionaries to start from
+        run: cargo run --manifest-path fuzz/Cargo.toml --bin make_corpus fuzz/corpus/load_and_search
+
+      - name: Fuzz for a minute
+        run: cargo fuzz run load_and_search -- -max_total_time=60 -max_len=8192 -timeout=5
+
   binary-compat:
     name: Binary Compatibility with C++ marisa-trie
     runs-on: ubuntu-latest

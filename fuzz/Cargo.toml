@@ -1,0 +1,29 @@
+[package]
+name = "rsmarisa-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+rsmarisa = { path = ".." }
+
+# Keep this crate out of the main package
+[workspace]
+
+[[bin]]
+name = "load_and_search"
+path = "fuzz_targets/load_and_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "make_corpus"
+path = "make_corpus.rs"
+test = false
+doc = false
+bench = false
